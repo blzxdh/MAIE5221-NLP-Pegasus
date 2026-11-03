@@ -1,0 +1,37 @@
+# 每个 agent 的角色与隔离策略。agent_id 固定为 planner / searcher / coder / filer。
+# network: 容器是否联网；secrets: 允许注入该 agent 执行环境的环境变量。
+agents:
+  planner:
+    role: Planner
+    description: 拆解高层任务、分配子任务、汇总结果；遇到歧义或高风险操作时询问人类。
+    network: false
+    needs_sandbox: false
+    secrets: []
+  searcher:
+    role: Web Searcher
+    description: 联网检索信息并提取网页正文，回答需附来源 URL。
+    network: true
+    needs_sandbox: true
+    secrets: []
+  coder:
+    role: Coder
+    description: 编写、测试、运行代码，并通过 Git 提交与推送。
+    network: true
+    needs_sandbox: true
+    secrets: [GITHUB_TOKEN]
+  filer:
+    role: File Operator
+    description: 在自己的工作区内增删改查 .md / .txt 文件。
+    network: false
+    needs_sandbox: true
+    secrets: []
+
+sandbox:
+  image: maie5221-mas-sandbox:latest
+  mem_limit: 1g
+  cpus: 1.0
+  timeout_s: 60
+
+memory:
+  recall_k: 3
+  chat_window: 20

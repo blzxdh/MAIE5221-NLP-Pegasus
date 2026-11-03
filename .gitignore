@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+build/
+dist/
+
+# 机密与运行数据（不要提交）
+.env
+.env.*
+!.env.example
+data/
+.runtime/
+
+# IDE
+.vscode/
+.idea/
+.DS_Store

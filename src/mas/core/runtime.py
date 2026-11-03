@@ -1,0 +1,52 @@
+"""AgentRuntime：为一个 agent 组装它专属的工作区、记忆、策略和执行器。
+
+负责人：A    类别：[自研]（CAMEL 没有对应概念，由使用者自行组装）
+用法：
+    rt = AgentRuntime("coder")
+    rt.workspace / rt.memory / rt.policy / rt.executor
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..config import Settings, data_dir, load_settings, memory_dir, workspace_dir
+from ..memory import MemoryManager
+from ..sandbox import Policy, SandboxPolicy, Workspace, make_executor
+from ..sandbox.policy import ApprovalFn
+
+
+class AgentRuntime:
+    def __init__(self, agent_id: str, *, data_root: Path | str | None = None,
+                 approval_fn: ApprovalFn | None = None, prefer_docker: bool = False,
+                 settings: Settings | None = None):
+        self.settings = settings or load_settings()
+        if agent_id not in self.settings.agents:
+            raise KeyError(f"未在 configs/agents.yaml 中配置：{agent_id}")
+        self.agent_id = agent_id
+        self.config = self.settings.agents[agent_id]
+        base = Path(data_root).resolve() if data_root else data_dir()
+
+        self.workspace = Workspace(agent_id, workspace_dir(base))
+        self.memory = MemoryManager(agent_id, memory_dir(base))
+        sb = self.settings.sandbox
+        self.policy = Policy(
+            SandboxPolicy(agent_id=agent_id, network=self.config.network,
+                          mem_limit=sb.get("mem_limit", "1g"), cpus=sb.get("cpus", 1.0),
+                          timeout_s=sb.get("timeout_s", 60), secrets=list(self.config.secrets)),
+            approval_fn=approval_fn,
+        )
+        self._prefer_docker = prefer_docker
+        self._executor = None
+
+    @property
+    def executor(self):
+        """按需创建执行器（planner 不需要）。"""
+        if not self.config.needs_sandbox:
+            raise RuntimeError(f"{self.agent_id} 不需要执行环境（needs_sandbox=false）")
+        if self._executor is None:
+            self._executor = make_executor(self.workspace, self.policy, self._prefer_docker,
+                                           image=self.settings.sandbox.get("image", "maie5221-mas-sandbox:latest"))
+        return self._executor
+
+    def __repr__(self) -> str:
+        return f"AgentRuntime({self.agent_id!r}, workspace={self.workspace.root})"
