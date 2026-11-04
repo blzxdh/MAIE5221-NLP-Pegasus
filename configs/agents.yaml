@@ -1,5 +1,5 @@
 # 每个 agent 的角色与隔离策略。agent_id 固定为 planner / searcher / coder / filer。
-# network: 容器是否联网；secrets: 允许注入该 agent 执行环境的环境变量。
+# network: 容器是否联网；secrets: 预留凭据配置，普通执行不注入凭据。
 agents:
   planner:
     role: Planner
@@ -18,7 +18,7 @@ agents:
     description: 编写、测试、运行代码，并通过 Git 提交与推送。
     network: true
     needs_sandbox: true
-    secrets: [GITHUB_TOKEN]
+    secrets: []  # Token 留给后续专用 Git 推送通道，不能提供给生成代码 / pytest
   filer:
     role: File Operator
     description: 在自己的工作区内增删改查 .md / .txt 文件。

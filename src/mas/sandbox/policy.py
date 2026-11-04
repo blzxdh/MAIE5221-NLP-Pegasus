@@ -42,7 +42,7 @@ class SandboxPolicy:
     mem_limit: str = "1g"
     cpus: float = 1.0
     timeout_s: int = 60
-    secrets: list[str] = field(default_factory=list)
+    secrets: list[str] = field(default_factory=list)  # 预留；普通执行器不注入这些凭据
     allowed_commands: list[str] | None = None   # None 表示不限制（仍会检查危险命令）
 
 

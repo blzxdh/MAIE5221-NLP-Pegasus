@@ -14,7 +14,8 @@ rt.config       # AgentConfig（来自 configs/agents.yaml）
 rt.workspace    # Workspace：该 agent 专属的文件系统
 rt.memory       # MemoryManager：该 agent 的记忆
 rt.policy       # Policy：网络 / 密钥 / 危险操作审批
-rt.executor     # 执行器（按需创建；目前是 LocalExecutor，DockerExecutor 🚧）
+rt.executor     # 按需创建；coder 默认 DockerExecutor，失败不降级
+rt.close()      # 清理容器；也可以使用 with AgentRuntime("coder") as rt
 ```
 
 ## 2. Workspace ✅
@@ -30,15 +31,20 @@ ws.delete("notes/a.md")                    # 调用前必须先 rt.policy.check(
 ws.resolve("a/b.txt")                      # -> Path；越界（../、绝对路径、符号链接）抛 SandboxViolation
 ```
 
-## 3. Executor ✅（Local）/ 🚧（Docker）
+## 3. Executor ✅（Local / Docker）
 
 ```python
 r = rt.executor.run("python main.py", timeout=60)
+r = rt.executor.run_argv(["python", "a file.py", "literal & argument"], timeout=60)
 r.exit_code, r.stdout, r.stderr, r.duration_s, r.timed_out, r.ok
 ```
 
-- cwd 固定为工作区；危险命令（`rm -rf`、`git push`、`sudo` 等）会调用 `approval_fn`，没有批准就抛 `SandboxViolation`。
-- 子进程默认拿不到 API key；只有 `configs/agents.yaml` 中该 agent 的 `secrets` 列出的变量才会注入。
+- coder 默认 Docker；镜像须提前构建，Docker / 镜像不可用会抛错，不会转到宿主机执行。其他 agent 的后端默认暂不变；`prefer_docker=True` 也会严格要求 Docker。
+- Docker 仅挂载该 runtime 的工作区到 `/workspace`，使用非 root 用户并设置网络、内存、CPU 和进程数限制。命令串行执行；超时销毁整个容器，下一次命令重建，工作区文件保留。
+- `run_argv` 不经过 shell，文件名 / Git 提交信息等应作为独立参数传入；`run` 是显式 shell 命令接口。两者都会执行 Policy 检查，但正则审批不是任意代码的权限防火墙。
+- 普通执行不注入 DeepSeek / HKGAI / GitHub 凭据，即使旧配置的 `secrets` 列出这些变量也不注入；长期容器没有宿主机密钥。Agent 3 的 GitHub 推送使用独立只读 bundle 凭据容器，见 `AGENT3.md`。
+- `AgentRuntime("coder", prefer_docker=False)` 仅用于可信本地调试，没有文件系统 / 网络隔离。正式运行生成代码必须使用 Docker。
+- `DockerExecutor.as_terminal_toolkit()` 暂不开放，防止绕过公共审批与超时清理；工具通过 `run / run_argv` 接入。
 
 ## 4. MemoryManager
 
@@ -94,6 +100,8 @@ class MyTools(MasToolkit):
 - 必须有类型注解和 Google 风格 docstring（CAMEL 会据此生成 tools schema）。
 - 出错时返回字符串，不要抛异常。
 
+Agent 3 的工具统一返回结构化字典（至少 `ok`，失败含 `error`），不使用字符串表示成功 / 失败；它有独立的真实成败记忆钩子，暂不改变其他 agent 的工具接口。
+
 ## 7. 调度 ✅（基础）
 
 ```python
@@ -101,3 +109,9 @@ from mas.orchestration.planner import build_workforce, run_task
 wf = build_workforce({"searcher": s, "coder": c, "filer": f}, model=create_model())
 task = run_task(wf, "高层任务", task_id="t-001")   # -> camel.tasks.Task（state / result）
 ```
+
+## 8. Agent 3 独立任务入口
+
+`CoderAgent.execute_task(CoderTask(...), max_rounds=3)` / `aexecute_task` 返回 `CoderTaskResult`。任务包含 task_id、parent_id、required_tools、输入文本和上下文；结果包含 success/status、tests/git、带 hash 的相对路径产物与 handoff。默认验收 `run_tests`；Git-only 任务显式传 `required_tools=("git_commit",)` 等目标。详细契约与示例见 [AGENT3.md](AGENT3.md)。
+
+现有 `step/astep/clone` 兼容 CAMEL worker，默认按代码任务验收，输出的 `TaskResult.failed` 由真实工具证据决定。没有接管 Planner、消息转发或跨 agent 文件复制。

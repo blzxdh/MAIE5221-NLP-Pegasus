@@ -17,7 +17,7 @@ from ..sandbox.policy import ApprovalFn
 
 class AgentRuntime:
     def __init__(self, agent_id: str, *, data_root: Path | str | None = None,
-                 approval_fn: ApprovalFn | None = None, prefer_docker: bool = False,
+                 approval_fn: ApprovalFn | None = None, prefer_docker: bool | None = None,
                  settings: Settings | None = None):
         self.settings = settings or load_settings()
         if agent_id not in self.settings.agents:
@@ -35,7 +35,8 @@ class AgentRuntime:
                           timeout_s=sb.get("timeout_s", 60), secrets=list(self.config.secrets)),
             approval_fn=approval_fn,
         )
-        self._prefer_docker = prefer_docker
+        # coder 会运行生成代码，默认必须使用 Docker；False 仅用于可信本地调试。
+        self._prefer_docker = (agent_id == "coder") if prefer_docker is None else prefer_docker
         self._executor = None
 
     @property
@@ -50,3 +51,15 @@ class AgentRuntime:
 
     def __repr__(self) -> str:
         return f"AgentRuntime({self.agent_id!r}, workspace={self.workspace.root})"
+
+    def close(self) -> None:
+        """清理已创建的执行器；不会为清理操作额外启动 Docker。"""
+        if self._executor is not None:
+            self._executor.stop()
+            self._executor = None
+
+    def __enter__(self) -> "AgentRuntime":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()
