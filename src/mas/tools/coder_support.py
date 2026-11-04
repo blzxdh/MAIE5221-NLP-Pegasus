@@ -106,7 +106,7 @@ class CoderSession:
                                  "result": result})
             return result
 
-    def check(self, required: tuple[str, ...] = ()) -> tuple[bool, str | None]:
+    def check(self, required: tuple[str, ...] = (), *, test_path: str | None = None) -> tuple[bool, str | None]:
         if self.handoff:
             return False, "任务需要外部输入，已生成交接请求"
         if self.exhausted:
@@ -120,6 +120,11 @@ class CoderSession:
             if not result or not result["ok"]:
                 return False, f"缺少成功的验收操作：{name}"
             if name == "run_tests":
+                # 任务指定目标时，其他目录的绿色结果不能充当验收证据。
+                if test_path is not None:
+                    expected = self.rt.workspace.resolve(test_path).relative_to(self.rt.workspace.root).as_posix()
+                    if result.get("test_path") != expected:
+                        return False, f"验收要求运行 {expected}，实际运行 {result.get('test_path')}"
                 if self.test_fingerprint != fingerprint(snapshot(self.rt)):
                     return False, "测试后工作区已变化，必须重新运行测试"
             if name in {"git_commit", "git_push"} and result.get("worktree_fingerprint"):

@@ -1,5 +1,11 @@
 # Agent 3：独立开发与多 Agent 对接
 
+## 本版更新
+
+- `CoderTask.test_path` 参与程序化验收。测试结果记录实际目标。路径规范化后必须与任务指定目标一致，测试证据还必须对应当前工作区内容。
+- 新增回归用例。其他目录的测试即使通过也无法完成任务，`./required` 与 `required` 视为同一路径。
+- 课程 HKGAI 已通过工具调用和 Docker 单 Agent 实测。模型生成了行数统计函数，指定目录的两项测试通过。兼容接口需要填写课程网关的 API 基路径。本次实测使用带 `/v1` 的基路径。
+
 ## 已实现的范围
 
 Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工作区、Docker、Policy 和 JSON 记忆；没有引入另一套 agent 框架。API key 可以留空，离线测试使用 CAMEL StubModel 或脚本化假模型。真实自主推理需之后接入老师提供的 DeepSeek / HKGAI API。
@@ -20,6 +26,15 @@ Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工
 
 ## 独立运行
 
+在仓库根目录把 `.env.example` 复制为 `.env` 后填写课程提供的配置。已有 `.env` 时直接编辑。
+
+- DeepSeek 使用 `MAS_LLM_PROVIDER=deepseek`、`DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
+- HKGAI 使用 `MAS_LLM_PROVIDER=hkgai`、`HKGAI_API_KEY`、`HKGAI_BASE_URL` 和 `HKGAI_MODEL`。地址和模型名使用课程提供的值。
+
+填好后先运行 `./.venv/Scripts/python.exe -X utf8 scripts/smoke_deepseek.py`，它会按 `MAS_LLM_PROVIDER` 加载模型。看到工具调用和答案 `42` 后，再运行下面的独立 Agent 3 命令。只测试模型和代码时，`GITHUB_TOKEN` 可以留空。
+
+传入 `--test-path` 可指定工作区内的测试目录或文件。任务要求 `run_tests` 时，框架核对工具实际运行的规范化路径。
+
 先按 [AGENT3_SANDBOX.md](AGENT3_SANDBOX.md) 启动 Docker Linux 引擎、构建沙箱镜像并安装项目依赖。
 
 ```powershell
@@ -36,13 +51,31 @@ Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工
 
 CLI 使用现有 `.env` 模型工厂；不提供真实 API 时不要把 stub 的固定文字当作任务成功。演示目录中创建的是 agent 任务仓库，不能替代课程要求的每位组员在项目仓库中的持续贡献。
 
+## 组员如何开始
+
+用现有 MAIE5221-NLP-Pegasus 克隆，在仓库根目录运行。评审本版可先执行 `git fetch origin`，再执行 `git switch --track origin/code_agent-validation`。若本地已有同名分支，直接执行 `git switch code_agent-validation`。
+
+启动 Docker 的 Linux 容器引擎后，可以用下面的命令验证代码、工具调用、pytest 和本地 Git 提交。这个演示使用脚本模型，组员可以在各自机器上复现。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
+.\.venv\Scripts\python.exe -X utf8 scripts/smoke_coder.py --data-dir data/coder-team-demo
+```
+
+重复演示时换一个新的 `--data-dir`。真实模型测试按上节填写本机 `.env`。通过团队约定的凭据渠道获取 key，只在各自本机填写，避免放进任务、输入文件、PR 或运行日志。开发 Coder 时优先改 `src/mas/agents/coder*.py`、`src/mas/tools/code_tools.py`、`src/mas/tools/coder_support.py` 和对应测试。接口变动同步到本文。
+
 ## Planner / 其他 Agent 的最小契约
 
 ```python
+from dotenv import load_dotenv
 from mas.core import AgentRuntime
 from mas.agents.coder import build_coder
 from mas.agents.coder_models import CoderTask
 from mas.orchestration.hitl import console_approval
+
+load_dotenv(".env")  # 从项目根目录运行此示例
 
 with AgentRuntime("coder", approval_fn=console_approval) as runtime:
     coder = build_coder(runtime)  # 模型来自统一 create_model()
@@ -70,6 +103,17 @@ with AgentRuntime("coder", approval_fn=console_approval) as runtime:
 模型可调用 `request_handoff(target, reason, needed_input)`，target 为 planner/searcher/filer/human。该工具只返回请求，由未来路由器转发；本次不直接实现其他 agent、群聊或自动发送消息。
 
 现有 `build_coder(rt, model)`、`step/astep/clone` 保留。普通 `step/astep` 默认按代码任务要求 `run_tests`，返回 CAMEL `ChatAgentResponse`，其文本和 parsed 都包含客观 `TaskResult(content, failed)`。Git-only 或多验收目标请使用 `execute_task/aexecute_task`，未来 Planner 可直接对接该入口；本次不改其他成员的 Planner。
+
+### 协作时如何传递任务和产物
+
+| 角色 | 对接方式 |
+|---|---|
+| Planner | 生成唯一的 `task_id` 并带上 `parent_id`。同步入口用 `execute_task`，异步入口用 `aexecute_task`。明确 `required_tools` 和 `test_path`。仅提交的任务可用 `required_tools=("git_commit",)`。 |
+| Searcher | 把带来源链接的短摘要交给 Planner，放进 `context`。可直接用的短文本按相对路径放进 `inputs`，例如 `inputs={"spec.md": "..."}`。 |
+| Filer | 由调用方读取 `artifacts` 清单。将相对路径解析到生产方工作区，校验 SHA-256 后，再复制到接收方工作区。 |
+| 任务发起人 | 遇到 `needs_input` 时查看 `handoff.target`、`reason` 和 `needed_input`。补齐资料后重新提交任务，用 `parent_id` 关联上一轮。 |
+
+单机可通过 `AgentRuntime("coder", data_root=...)` 为独立演示或不同任务批次指定数据根。调用方负责选择任务工作区并收集产物。工作区根可从 `runtime.workspace.root` 取得，`artifacts[].path` 和 `tests.report` 均相对于该根。输出结果的 `success` 用于判定是否完成，`summary` 供人阅读。自动交接路由和跨 Agent 文件复制仍由调用方接入。
 
 ## 成功判定与修复边界
 

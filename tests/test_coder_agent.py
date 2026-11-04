@@ -31,6 +31,27 @@ def test_fake_success_cannot_complete_task(agent, monkeypatch):
     assert agent.runtime.memory.list_episodes()[-1].success is False
 
 
+@pytest.mark.parametrize("target, success", [("other", False), ("./required", True)])
+def test_task_requires_requested_test_path(agent, monkeypatch, target, success):
+    def scripted(*args, **kwargs):
+        result = agent.code_tools.run_tests(target)
+        assert result["ok"], result
+        return reply()
+
+    monkeypatch.setattr(ChatAgent, "step", scripted)
+    result = agent.execute_task(CoderTask(
+        "run the acceptance tests", test_path="required",
+        inputs={
+            "required/test_check.py": "def test_required(): assert True",
+            "other/test_check_other.py": "def test_other(): assert True",
+        },
+    ), max_rounds=1)
+    assert result.success is success
+    assert result.tests["test_path"] == target.removeprefix("./")
+    if not success:
+        assert "验收要求运行 required" in result.error
+
+
 def test_real_feedback_repairs_in_next_round_and_records_failure(agent, monkeypatch):
     rounds = []
 
