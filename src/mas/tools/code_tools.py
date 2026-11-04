@@ -115,6 +115,8 @@ class CodeTools(MasToolkit):
                 f"--junitxml={report}", "--", rel,
             ], timeout)
             outcome = execution_result(result)
+            # 保存执行器实际收到的路径，验收时不依赖模型复述。
+            outcome["test_path"] = rel
             report_file = self.rt.workspace.resolve(report)
             if not report_file.exists() or report_file.stat().st_size > 1_000_000:
                 outcome.update(ok=False, passed=0, failed=0, errors=0, skipped=0,

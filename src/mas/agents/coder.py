@@ -95,7 +95,10 @@ class CoderAgent(MasAgent):
             return False, self._summary, redact(f"{type(exc).__name__}: {exc}")
         try:
             # 未提供结构化验收条件时按代码任务处理，不能仅凭 read/status 成功就完成。
-            success, error = self.session.check(self._task.required_tools if self._task else ("run_tests",))
+            success, error = self.session.check(
+                self._task.required_tools if self._task else ("run_tests",),
+                test_path=self._task.test_path if self._task else None,
+            )
         except Exception as error:
             return False, self._summary, redact(str(error))
         return success, self._summary, error

@@ -10,11 +10,13 @@ ACCEPTANCE_TOOLS = frozenset({"run_tests", "run_code", "git_init", "git_status",
 
 @dataclass
 class CoderTask:
+    """调用方指定验收条件。inputs 的键是 Coder 工作区内的相对路径。"""
+
     description: str
     task_id: str = field(default_factory=lambda: f"coder-{uuid.uuid4().hex[:12]}")
     parent_id: str | None = None
     required_tools: tuple[str, ...] = ("run_tests",)
-    test_path: str = "tests"
+    test_path: str = "tests"  # 仅在 required_tools 包含 run_tests 时作为验收目标。
     inputs: dict[str, str] = field(default_factory=dict)
     context: list[str] = field(default_factory=list)
 
@@ -28,6 +30,8 @@ class CoderTask:
 
 @dataclass
 class CoderTaskResult:
+    """调度器读取 success/status 和工具证据，并用 artifacts 定位相对路径产物。"""
+
     task_id: str
     parent_id: str | None
     success: bool
