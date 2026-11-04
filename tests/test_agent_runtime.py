@@ -16,7 +16,7 @@ def test_runtime_isolation():
     a, b = AgentRuntime("coder"), AgentRuntime("filer")
     assert a.workspace.root != b.workspace.root
     assert a.memory.dir != b.memory.dir
-    assert a.policy.cfg.secrets == ["GITHUB_TOKEN"] and b.policy.cfg.network is False
+    assert a.policy.cfg.secrets == [] and b.policy.cfg.network is False
 
 
 def test_step_records_episode_and_injects_lessons():

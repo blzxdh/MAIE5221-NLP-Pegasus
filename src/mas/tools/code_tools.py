@@ -1,49 +1,141 @@
-"""Agent3 代码工具：写代码、运行、测试。全部在 coder 的沙箱中执行。
-
-负责人：D    类别：[直接用] + [自研]
-参考：
-    - CAMEL camel/toolkits/code_execution.py 的 CodeExecutionToolkit
-    - CAMEL TerminalToolkit（shell_exec / shell_view / shell_kill_process）；
-      Docker 模式下可直接用 DockerExecutor.as_terminal_toolkit()
-    - Reflexion（https://arxiv.org/abs/2303.11366）在编程任务上用测试反馈驱动反思与重写
-"""
+"""Agent 3 代码工具：参考 CAMEL Toolkit 结构，以真实执行反馈验收（mini-swe-agent）。"""
 from __future__ import annotations
 
+import uuid
+import xml.etree.ElementTree as ET
+
 from ..core.toolkit import MasToolkit
+from .coder_support import CoderSession, code_path, execution_result, fingerprint, snapshot
 
 
 class CodeTools(MasToolkit):
-    TOOL_METHODS = ("run_shell", "write_code", "run_tests")
+    TOOL_METHODS = ("read_code", "list_code", "write_code", "run_code", "run_shell", "run_tests")
 
-    def run_shell(self, cmd: str, timeout: int = 60) -> str:
-        """在 coder 的沙箱里执行 shell 命令。
+    def __init__(self, runtime, session: CoderSession | None = None):
+        super().__init__(runtime)
+        self.session = session or CoderSession(runtime)
+
+    def read_code(self, path: str) -> dict:
+        """读取工作区内的源码或文本配置。
 
         Args:
-            cmd: 要执行的命令。
+            path: 工作区相对路径。
+        """
+        def read():
+            full, rel = code_path(self.rt, path)
+            if full.stat().st_size > 1_000_000:
+                raise ValueError("读取文件超过 1MB")
+            text = full.read_text(encoding="utf-8")
+            return {"ok": True, "path": rel, "content": text[:20000], "truncated": len(text) > 20000}
+        return self.session.invoke("read_code", {"path": path}, read)
+
+    def list_code(self, path: str = ".") -> dict:
+        """列出目录的直接子项，不暴露 .git 等内部目录。
+
+        Args:
+            path: 工作区相对目录。
+        """
+        def listing():
+            from .coder_support import INTERNAL_DIRS
+            full = self.rt.workspace.resolve(path)
+            rel = full.relative_to(self.rt.workspace.root)
+            if any(p in INTERNAL_DIRS or p.startswith(".env") for p in rel.parts):
+                raise ValueError("不能列出内部目录")
+            items = [p.name + ("/" if p.is_dir() else "") for p in full.iterdir()
+                     if p.name not in INTERNAL_DIRS and not p.name.startswith(".env")]
+            return {"ok": True, "files": sorted(items)[:200]}
+        return self.session.invoke("list_code", {"path": path}, listing)
+
+    def write_code(self, path: str, code: str) -> dict:
+        """写入源码、文本配置或 .md / .txt，并使先前测试证据失效。
+
+        Args:
+            path: 工作区相对路径，例如 src/main.py。
+            code: UTF-8 文件内容。
+        """
+        def write():
+            _, rel = code_path(self.rt, path)
+            if len(code.encode("utf-8")) > 1_000_000:
+                raise ValueError("写入文件超过 1MB")
+            self.rt.workspace.write_text(rel, code)
+            self.session.test_fingerprint = None
+            return {"ok": True, "path": rel, "bytes": len(code.encode("utf-8"))}
+        return self.session.invoke("write_code", {"path": path}, write)
+
+    def run_code(self, path: str, arguments: list[str] | None = None, timeout: int = 60) -> dict:
+        """在沙箱运行 Python 文件，参数不经过 shell。
+
+        Args:
+            path: 工作区内的 .py 文件。
+            arguments: 传入脚本的字符串参数。
             timeout: 超时秒数。
         """
-        try:
-            r = self.rt.executor.run(cmd, timeout=timeout)
-            return f"exit_code={r.exit_code}\n--- stdout ---\n{r.stdout[-4000:]}\n--- stderr ---\n{r.stderr[-2000:]}"
-        except Exception as e:
-            return f"ERROR: {e}"
+        def run():
+            full, rel = code_path(self.rt, path)
+            if full.suffix != ".py" or not full.is_file():
+                raise ValueError("run_code 要求存在的 .py 文件")
+            return execution_result(self.rt.executor.run_argv([
+                self.rt.executor.python_executable, "-B", "-X", f"pycache_prefix=.mas/bytecode/{uuid.uuid4().hex}",
+                "--", rel, *(arguments or [])], timeout))
+        return self.session.invoke("run_code", {"path": path, "arguments": arguments}, run)
 
-    def write_code(self, path: str, code: str) -> str:
-        """把代码写入工作区文件。
-
-        Args:
-            path: 相对于工作区的路径，例如 src/main.py。
-            code: 代码内容。
-        """
-        # TODO(D, 第 1 周)：self.rt.workspace.write_text(path, code)，返回写入的路径
-        raise NotImplementedError
-
-    def run_tests(self, path: str = "tests") -> dict:
-        """运行 pytest，返回 {passed, failed, errors, summary}。
+    def run_shell(self, cmd: str, timeout: int = 60) -> dict:
+        """在沙箱执行显式 shell 命令；不能代替 run_tests 验收。
 
         Args:
-            path: 测试目录或文件。
+            cmd: shell 命令。
+            timeout: 超时秒数。
         """
-        # TODO(D, 第 2 周)：run_shell(f"python -m pytest {path} -q") 并解析结果；
-        #   结果供 CoderAgent.judge_success 使用
-        raise NotImplementedError
+        return self.session.invoke("run_shell", {"cmd": cmd},
+                                   lambda: execution_result(self.rt.executor.run(cmd, timeout)))
+
+    def run_tests(self, path: str = "tests", timeout: int = 60) -> dict:
+        """运行 pytest 并解析 JUnit XML；未收集测试、全跳过、超时均不算通过。
+
+        Args:
+            path: 工作区内的测试目录或 .py 文件。
+            timeout: 超时秒数。
+        """
+        def test():
+            if self.session.test_runs >= self.session.max_test_runs:
+                self.session.exhausted = True
+                raise RuntimeError("测试 / 修复轮数已耗尽")
+            self.session.test_runs += 1
+            self.session.tests, self.session.test_fingerprint = None, None
+            full = self.rt.workspace.resolve(path)
+            rel = full.relative_to(self.rt.workspace.root).as_posix()
+            if any(p.startswith(".") for p in full.relative_to(self.rt.workspace.root).parts):
+                raise ValueError("测试路径不能指向内部目录")
+            before = fingerprint(snapshot(self.rt))
+            report = f".mas/test-results/{uuid.uuid4().hex}.xml"
+            self.rt.workspace.resolve(report).parent.mkdir(parents=True, exist_ok=True)
+            result = self.rt.executor.run_argv([
+                self.rt.executor.python_executable, "-B", "-X", f"pycache_prefix=.mas/bytecode/{uuid.uuid4().hex}",
+                "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                f"--junitxml={report}", "--", rel,
+            ], timeout)
+            outcome = execution_result(result)
+            report_file = self.rt.workspace.resolve(report)
+            if not report_file.exists() or report_file.stat().st_size > 1_000_000:
+                outcome.update(ok=False, passed=0, failed=0, errors=0, skipped=0,
+                               summary="pytest 未生成有效 JUnit 报告", report=report)
+            else:
+                cases = list(ET.fromstring(report_file.read_bytes()).iter("testcase"))
+                failed = sum(c.find("failure") is not None for c in cases)
+                errors = sum(c.find("error") is not None for c in cases)
+                skipped = sum(c.find("skipped") is not None for c in cases)
+                passed = len(cases) - failed - errors - skipped
+                details = [node.text or node.get("message", "") for c in cases for node in c
+                           if node.tag in {"failure", "error"}]
+                outcome.update(ok=result.ok and passed > 0 and failed == errors == 0,
+                               passed=passed, failed=failed, errors=errors, skipped=skipped,
+                               summary=f"{passed} passed, {failed} failed, {errors} errors, {skipped} skipped",
+                               details="\n".join(details)[:6000], report=report)
+            after = fingerprint(snapshot(self.rt))
+            if before != after:
+                outcome.update(ok=False, error="测试期间工作区文件发生变化，请重新验证")
+            if outcome["ok"]:
+                self.session.test_fingerprint = after
+            self.session.tests = outcome
+            return outcome
+        return self.session.invoke("run_tests", {"path": path}, test)

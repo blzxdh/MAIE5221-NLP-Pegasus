@@ -1,24 +1,231 @@
-"""Agent3 Coder。负责人：D    类别：[改CAMEL]（继承 MasAgent）"""
+"""Agent 3：CAMEL worker + mini-swe-agent 风格有界反馈循环与结构化交接。"""
 from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import threading
+import time
+import uuid
+
+from camel.messages import BaseMessage
+from camel.responses import ChatAgentResponse
+from camel.societies.workforce.utils import TaskResult
+from camel.toolkits import FunctionTool
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
+from ..memory.store import JsonlStore
 from ..tools.code_tools import CodeTools
+from ..tools.coder_support import CoderSession, code_path, redact, snapshot
 from ..tools.git_tools import GitTools
+from .coder_models import CoderTask, CoderTaskResult
 
-SYSTEM = (
-    "你是 Coder，负责编写、测试、运行代码，并用 Git 提交。"
-    "流程：写代码 → 运行测试 → 阅读报错 → 修改，直到测试通过。push 前需要人类批准。"
-    # TODO(D)：完善提示词；规定最大修改轮数
-)
+SYSTEM = """你是 Agent3 Coder，负责在自己的工作区编写、运行、测试 Python 和管理 Git。
+先 read_code/list_code 理解现有代码，再最小修改；需要代码时同时编写测试。
+流程：写代码 → run_tests → 阅读真实错误 → 修复 → 再验证。不要删除/削弱既有测试来凑通过。
+测试通过后如需提交，核对 git_diff 再 git_commit；git_init 会写 .gitignore，最好在最终测试前初始化。
+普通 shell 中 pytest 的文本不能代替 run_tests 的验收。写入或运行命令后旧测试证据可能失效。
+仅在任务明确要求时 commit/push，push 必须审批，不强推，不请求把 Token 作为工具参数。
+工具失败要如实修复；受预算约束，无法完成则报告失败，不根据自己的文字宣告成功。
+缺少检索资料、文件或权限时使用 request_handoff 向 planner/searcher/filer/human 说明所需输入；
+交接请求只作为结果交给调度器，不直接执行其他 agent 的职责。
+输出简短结论，客观状态由框架根据工具证据填写。"""
+
+log = logging.getLogger(__name__)
+_LOCKS: dict[str, threading.RLock] = {}
+_LOCK_GUARD = threading.Lock()
+
+
+def _workspace_lock(rt):
+    with _LOCK_GUARD:
+        return _LOCKS.setdefault(str(rt.workspace.root), threading.RLock())
 
 
 class CoderAgent(MasAgent):
+    def __init__(self, runtime: AgentRuntime, system_message: str = SYSTEM, *, model=None,
+                 max_actions: int = 40, max_test_runs: int = 4, max_iteration: int = 8,
+                 **kwargs):
+        if max_iteration < 1:
+            raise ValueError("max_iteration 必须大于 0")
+        self.session = CoderSession(runtime, max_actions, max_test_runs)
+        self.code_tools = CodeTools(runtime, self.session)
+        self.git_tools = GitTools(runtime, self.session)
+        self._run_lock = _workspace_lock(runtime)
+        self._task: CoderTask | None = None
+        self._in_task = False
+        self._summary = ""
+        self._episode_start = 0
+        self.last_result: CoderTaskResult | None = None
+        tools = (self.code_tools.get_tools() + self.git_tools.get_tools()
+                 + [FunctionTool(self.request_handoff)])
+        super().__init__(runtime, system_message, tools=tools, model=model,
+                         max_iteration=max_iteration, **kwargs)
+        if self.model_backend.model_config_dict.get("stream", False):
+            raise ValueError("Agent 3 当前要求非流式模型，以便在返回前完成客观验收")
+
+    def request_handoff(self, target: str, reason: str, needed_input: str) -> dict:
+        """生成交接请求，由人类或 Planner 后续接收，不直接调用其他 agent。
+
+        Args:
+            target: planner、searcher、filer 或 human。
+            reason: 当前阻塞原因。
+            needed_input: 下一步需要的资料、文件或决定。
+        """
+        def request():
+            if target not in {"planner", "searcher", "filer", "human"} or not reason.strip():
+                raise ValueError("需要有效目标和明确原因")
+            self.session.handoff = redact({
+                "source": "coder", "target": target, "task_id": self.current_task_id,
+                "reason": reason[:2000], "needed_input": needed_input[:4000],
+            })
+            return {"ok": True, "handoff": self.session.handoff}
+        return self.session.invoke("request_handoff", {"target": target, "reason": reason}, request)
+
+    def _before(self, input_message):
+        self._episode_start = len(self.session.actions)
+        ep, msg = super()._before(input_message)
+        if self._task is not None:
+            ep.parent_id = self._task.parent_id
+        return ep, msg
+
     def judge_success(self, response, exc):
-        # TODO(D, 第 2 周)：以最近一次 run_tests 的结果为准，而不是"没有异常就算成功"
-        return super().judge_success(response, exc)
+        self._summary = redact(response.msgs[0].content[:6000] if response and response.msgs else "")
+        if exc is not None:
+            return False, self._summary, redact(f"{type(exc).__name__}: {exc}")
+        try:
+            # 未提供结构化验收条件时按代码任务处理，不能仅凭 read/status 成功就完成。
+            success, error = self.session.check(self._task.required_tools if self._task else ("run_tests",))
+        except Exception as error:
+            return False, self._summary, redact(str(error))
+        return success, self._summary, error
+
+    def _after(self, ep, response=None, exc=None):
+        # 不复用公共基类的 ok=True 记录规则；按每次工具的真实状态记录。
+        for action in self.session.actions[self._episode_start:]:
+            ep.log_action(action["tool"], action["args"], action["ok"],
+                          json.dumps(action["result"], ensure_ascii=False))
+        success, result, error = self.judge_success(response, exc)
+        self.runtime.memory.finish_episode(ep, success, result, error)
+        if self.auto_reflect:
+            try:
+                self.runtime.memory.reflect(ep, model=self.model_backend)
+            except Exception as error:
+                log.warning("coder reflection failed: %s", type(error).__name__)
+
+    def step(self, input_message, response_format=None):
+        with self._run_lock:
+            if not self._in_task:
+                self.session.reset()
+                self.last_result = None
+                self.current_task_id = f"coder-{uuid.uuid4().hex[:12]}"
+            response = super().step(input_message, response_format)
+            success, _, error = self.judge_success(response, None)
+            # Workforce 同时读取内容 / parsed。两者都由客观证据填充，模型不能伪报 failed=False。
+            payload = {
+                "summary": self._summary, "task_id": self.current_task_id,
+                "success": success, "error": error, "tests": self.session.tests,
+                "handoff": self.session.handoff,
+            }
+            parsed = TaskResult(content=json.dumps(redact(payload), ensure_ascii=False), failed=not success)
+            message = BaseMessage.make_assistant_message("Coder", parsed.model_dump_json())
+            message.parsed = parsed
+            info = dict(response.info or {}, coder_result=redact(payload))
+            return ChatAgentResponse(msgs=[message], terminated=response.terminated, info=info)
+
+    async def astep(self, input_message, response_format=None):
+        # 同一工作区的完整任务串行；阻塞锁放在线程内，不阻塞多 agent 的事件循环。
+        return await asyncio.to_thread(self.step, input_message, response_format)
+
+    def clone(self, with_memory: bool = False):
+        new = type(self)(
+            self.runtime, self._system_message.content, model=self.model_backend.models,
+            max_actions=self.session.max_actions, max_test_runs=self.session.max_test_runs,
+            max_iteration=self.max_iteration, recall_k=self.recall_k, auto_reflect=self.auto_reflect,
+            pause_event=self.pause_event, stop_event=self.stop_event,
+            tool_execution_timeout=self.tool_execution_timeout,
+        )
+        if with_memory:
+            new.reset()
+            # 新 agent 已有 system record，仿 CAMEL 的复制路径避免重复 system record。
+            new.memory.clear()
+            for record in self.memory.retrieve():
+                new.memory.write_record(record.memory_record)
+        return new
+
+    def execute_task(self, task: CoderTask, *, max_rounds: int = 3) -> CoderTaskResult:
+        """独立运行 / Planner 对接入口；每轮复用工具证据，失败反馈后有界修复。"""
+        if max_rounds < 1:
+            raise ValueError("max_rounds 必须大于 0")
+        with self._run_lock:
+            if self._in_task:
+                raise RuntimeError("不能在一个 CoderAgent 上嵌套任务")
+            self.reset()
+            self.session.reset()
+            self._summary = ""
+            self.last_result = None
+            self._task, self._in_task = task, True
+            self.current_task_id = task.task_id
+            started, rounds, success, error = time.monotonic(), 0, False, None
+            fatal_error = False
+            initial = {}
+            try:
+                initial = snapshot(self.runtime)
+                for path, content in task.inputs.items():
+                    outcome = self.code_tools.write_code(path, content)
+                    if not outcome["ok"]:
+                        raise ValueError(outcome.get("error", "输入文件导入失败"))
+                prompt = json.dumps({
+                    "task_id": task.task_id, "description": task.description,
+                    "required_tools": task.required_tools, "test_path": task.test_path,
+                    "context_data": task.context,
+                    "input_files": list(task.inputs),
+                }, ensure_ascii=False)
+                for rounds in range(1, max_rounds + 1):
+                    response = self.step(prompt)
+                    payload = response.info["coder_result"]
+                    success, error = payload["success"], payload["error"]
+                    if success or self.session.handoff or self.session.exhausted:
+                        break
+                    prompt = json.dumps({
+                        "instruction": "验收尚未通过；根据真实反馈修复，不必重复已成功的操作。",
+                        "error": error, "tests": self.session.tests,
+                        "remaining_rounds": max_rounds - rounds,
+                        "required_tools": task.required_tools,
+                    }, ensure_ascii=False)
+            except Exception as exc:
+                fatal_error = True
+                error = redact(f"{type(exc).__name__}: {exc}")
+            finally:
+                self._in_task = False
+            try:
+                current = snapshot(self.runtime)
+                artifacts = []
+                for path, metadata in current.items():
+                    if initial.get(path) == metadata:
+                        continue
+                    try:
+                        code_path(self.runtime, path)
+                    except ValueError:
+                        continue
+                    artifacts.append({"agent_id": "coder", "task_id": task.task_id,
+                                      "path": path, **metadata})
+            except Exception as exc:
+                artifacts, success, error = [], False, redact(str(exc))
+            status = ("completed" if success else "needs_input" if self.session.handoff else
+                      "budget_exhausted" if not fatal_error and (
+                          self.session.exhausted or rounds == max_rounds) else "failed")
+            git = {a["tool"]: a["result"] for a in self.session.actions if a["tool"].startswith("git_")}
+            result = CoderTaskResult(task.task_id, task.parent_id, success, status, self._summary, error,
+                                     rounds, round(time.monotonic() - started, 3), artifacts,
+                                     self.session.tests, git, self.session.handoff)
+            JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl").append(redact(result.to_dict()))
+            self.last_result, self._task = result, None
+            return result
+
+    async def aexecute_task(self, task: CoderTask, *, max_rounds: int = 3) -> CoderTaskResult:
+        return await asyncio.to_thread(self.execute_task, task, max_rounds=max_rounds)
 
 
 def build_coder(rt: AgentRuntime, model=None) -> CoderAgent:
-    tools = CodeTools(rt).get_tools() + GitTools(rt).get_tools()
-    return CoderAgent(rt, SYSTEM, tools=tools, model=model)
+    return CoderAgent(rt, model=model)

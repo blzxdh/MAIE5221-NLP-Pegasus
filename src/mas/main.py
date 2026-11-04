@@ -63,6 +63,22 @@ def cmd_eval(args) -> None:
     print(json.dumps(run_eval(load_tasks(args.tasks), run_fn), ensure_ascii=False, indent=2))
 
 
+def cmd_coder(args) -> None:
+    """Agent 3 独立入口，不创建 Planner / 其他 worker。"""
+    from .agents.coder import build_coder
+    from .agents.coder_models import CoderTask
+    from .core import AgentRuntime
+    from .orchestration.hitl import console_approval
+
+    with AgentRuntime("coder", approval_fn=console_approval) as runtime:
+        agent = build_coder(runtime)
+        task = CoderTask(args.task, required_tools=tuple(args.require), test_path=args.test_path)
+        result = agent.execute_task(task, max_rounds=args.max_rounds)
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        if not result.success:
+            raise SystemExit(1)
+
+
 def main() -> None:
     load_dotenv()
     p = argparse.ArgumentParser(prog="mas")
@@ -71,6 +87,12 @@ def main() -> None:
     sub.add_parser("chat").set_defaults(fn=cmd_chat)
     r = sub.add_parser("run"); r.add_argument("task"); r.set_defaults(fn=cmd_run)
     e = sub.add_parser("eval"); e.add_argument("tasks"); e.set_defaults(fn=cmd_eval)
+    c = sub.add_parser("coder", help="独立运行 Agent 3（无需其他 agent）")
+    c.add_argument("task")
+    c.add_argument("--require", nargs="+", default=["run_tests"])
+    c.add_argument("--test-path", default="tests")
+    c.add_argument("--max-rounds", type=int, default=3)
+    c.set_defaults(fn=cmd_coder)
     args = p.parse_args()
     args.fn(args)
 

@@ -2,7 +2,9 @@
 
 人类下达高层任务，智能体自主拆解、分工、执行（检索 / 写代码 / Git / 文件操作），并在每次任务后从成功与失败中积累经验。
 
-当前为项目起点，部分调度、工具和 Docker 执行功能仍待实现。
+调度和部分工具仍待完善。
+
+Agent 3 已实现代码工具、JUnit 测试验收、有界修复、Git commit / 审批 push 和结构化交接。默认 Docker，普通执行不注入凭据。独立运行、无 API 演示和后续对接方式见 [Agent 3 开发说明](docs/AGENT3.md)；执行底座见 [沙箱说明](docs/AGENT3_SANDBOX.md)。
 
 - 底座：[CAMEL-AI](https://github.com/camel-ai/camel) `0.2.90`（只用它的 ChatAgent / Workforce / 部分 Toolkit）
 - 模型：**只用 DeepSeek / HKGAI**，禁止 OpenAI / Anthropic
