@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from mas.core import AgentRuntime
-from mas.tools.file_tools import BACKUP_DIR, MAX_DOC_BYTES, DocFileTools
+from mas.tools.file_tools import BACKUP_DIR, DEFAULT_READ_CHARS, MAX_DOC_BYTES, DocFileTools
 
 
 @pytest.fixture
@@ -95,3 +97,57 @@ def test_delete_requires_approval(tools):
 def test_delete_missing_file(tools):
     _, t = tools
     assert "不存在" in t.delete_file("nope.md")
+
+
+def test_read_file_truncates_long_documents(tools):
+    _, t = tools
+    body = "y" * (DEFAULT_READ_CHARS + 500)
+    t.write_file("long.md", body)
+
+    out = t.read_file("long.md")
+    assert out.startswith("y" * DEFAULT_READ_CHARS)
+    assert "已截断" in out and str(len(body)) in out
+    assert len(out) < len(body)
+
+    small = t.read_file("long.md", max_chars=10)
+    assert small.startswith("y" * 10) and "已截断" in small
+
+    assert t.read_file("long.md", max_chars=0) == body
+
+
+def test_read_missing_file_does_not_leak_absolute_path(tools):
+    rt, t = tools
+    msg = t.read_file("nope.md")
+    assert msg == "ERROR: 文件不存在：nope.md"
+    assert str(rt.workspace.root) not in msg
+
+
+def test_backup_directory_is_read_only(tools):
+    _, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"
+
+    assert t.write_file(f"{BACKUP_DIR}/a.md", "x").startswith("ERROR:")
+    assert t.edit_file(f"{BACKUP_DIR}/a.md", "v1", "x").startswith("ERROR:")
+    assert t.delete_file(f"{BACKUP_DIR}/a.md").startswith("ERROR:")
+    # 拒绝之后备份保持原样，仍然可以读回
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"
+
+
+def test_writes_leave_no_temp_file(tools):
+    rt, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    t.edit_file("a.md", "v2", "v3")
+    assert t.read_file("a.md") == "v3"
+    assert not list(rt.workspace.root.rglob("*.tmp"))
+
+
+def test_backup_guard_cannot_be_bypassed_by_case(tools):
+    _, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    if os.name == "nt":  # Windows 路径不区分大小写，.BACKUP/ 就是 .backup/
+        assert t.write_file(".BACKUP/a.md", "x").startswith("ERROR:")
+        assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"

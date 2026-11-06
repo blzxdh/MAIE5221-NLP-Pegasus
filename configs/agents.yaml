@@ -23,7 +23,9 @@ agents:
     role: File Operator
     description: 在自己的工作区内增删改查 .md / .txt 文件。
     network: false
-    needs_sandbox: true
+    # 只读写自己的 workspace，不执行代码 / 命令，所以不需要执行器；
+    # 隔离由独立工作目录 + Policy + 路径校验保证（见 docs/AGENT2_AGENT4.md）。
+    needs_sandbox: false
     secrets: []
 
 sandbox:

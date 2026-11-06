@@ -40,9 +40,9 @@ fetch_page(url: str, max_chars: int = 4000) -> str
 ### DocFileTools
 
 ```python
-read_file(path) -> str
-write_file(path, content) -> str          # 覆盖前把旧版本备份到 .backup/
-edit_file(path, old, new) -> str          # old 必须恰好出现一次；修改前备份
+read_file(path, max_chars=4000) -> str    # 超过 max_chars 截断并标注全文长度；max_chars=0 读全文
+write_file(path, content) -> str          # 覆盖前备份到 .backup/；临时文件 + os.replace 原子写入
+edit_file(path, old, new) -> str          # old 必须恰好出现一次；修改前备份；原子写入
 delete_file(path) -> str                  # rt.policy.check(Action(..., "file_delete", path)) 先审批
 list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列出
 ```
@@ -50,6 +50,10 @@ list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列
 - 后缀白名单来自 `config.ALLOWED_DOC_SUFFIXES`（`.md` / `.txt`）。
 - 所有路径经 `Workspace.resolve()`，拒绝绝对路径、`../` 和符号链接逃逸。
 - 单文档上限 `MAX_DOC_BYTES = 1_000_000` 字节。
+- 读文件默认最多返回 `DEFAULT_READ_CHARS = 4000` 字符：1 MB 文档约 25 万 token，整份塞进上下文会直接挤爆窗口。截断时在末尾标注全文长度，需要全文时显式传 `max_chars=0`。
+- `.backup/` 只读：`write_file` / `edit_file` / `delete_file` 都拒绝目标位于 `.backup/` 下（`notes/../.backup/...` 也会在 `resolve()` 之后被拦住），只有 `read_file` 能读回备份。
+- 写入先落到同目录的 `.<name>.tmp` 再 `os.replace`，进程中断不会留下半截文档。
+- 错误字符串把宿主机绝对路径换成相对路径（`ERROR: 文件不存在：notes/a.md`），不把本机目录结构喂给模型。
 - 备份目录结构与被备份文件一致：`notes/a.md` → `.backup/notes/a.md`，同名文件只保留最近一次备份，可用 `read_file(".backup/notes/a.md")` 读回。
 - 删除是危险操作：没有 `approval_fn` 时 `Policy` 默认拒绝，文件保持原样。
 - `Workspace.list_dir()` 在 Windows 上返回反斜杠，`list_files` 统一转成正斜杠再交给模型。
@@ -67,6 +71,10 @@ list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列
   - 任务文本要求检索，但本轮没有调用 `web_search` / `fetch_page`；
   - 回答给出了来源 URL，但本轮没有调用检索工具；
   - 既没有 URL，也没有明确说明"未找到 / 抓取失败"。
+
+## 沙箱与隔离
+
+Filer 只读写自己的 `data/workspaces/filer/`，不执行任何代码或命令，因此 `configs/agents.yaml` 里 `needs_sandbox: false`：隔离由独立工作目录、`Workspace.resolve()` 和 `Policy`（删除审批）保证，不需要 Docker。只有 `coder` 会在 Docker 容器里运行生成的代码；如果以后让 filer 执行命令，应把该开关改回 `true` 并显式走 `rt.executor`。
 
 ## Workforce 下的工具调用
 
@@ -128,6 +136,7 @@ $env:PYTHONUTF8=1
 - `web_search` 依赖 `ddgs`，被限流时返回 `{"error": ...}`，由模型决定是否换关键词重试。
 - 搜索结果只取 `k` 条，正文只取一个页面，不做多跳爬取。
 - `list_files` 只列一层，不递归。
+- `read_file` 默认只返回前 4000 字符，长文档需要显式传 `max_chars=0` 才能读全文。
 - 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
 - `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；换模型后建议重跑 s-001 复核。
 - Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。

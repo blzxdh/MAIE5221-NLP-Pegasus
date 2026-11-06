@@ -4,10 +4,12 @@
 参考：CAMEL camel/toolkits/file_toolkit.py 的 FileToolkit
       （read_file / write_to_file / edit_file / glob_files / grep_files / search_files / _create_backup）
 我们的改动：去掉 docx / pdf 等格式（课程禁止）；新增 delete_file 且必须经过审批；
-            所有路径都经过 Workspace.resolve()；覆盖 / 编辑 / 删除前把旧版本备份到 .backup/
+            所有路径都经过 Workspace.resolve()；覆盖 / 编辑 / 删除前把旧版本备份到 .backup/；
+            读文件默认截断到 4000 字符；写文件走临时文件 + 原子替换；.backup/ 只读
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from ..config import ALLOWED_DOC_SUFFIXES
@@ -20,6 +22,9 @@ BACKUP_DIR = ".backup"
 
 #: 单个文档允许的最大字节数，防止模型一次写入超大内容
 MAX_DOC_BYTES = 1_000_000
+
+#: read_file 默认返回的最大字符数：一份 1 MB 的文档约 25 万 token，不能整份塞进上下文
+DEFAULT_READ_CHARS = 4000
 
 
 class DocFileTools(MasToolkit):
@@ -34,6 +39,36 @@ class DocFileTools(MasToolkit):
         if size > MAX_DOC_BYTES:
             raise SandboxViolation(f"内容过大（{size} 字节），单个文档上限 {MAX_DOC_BYTES} 字节")
 
+    def _check_not_backup(self, path: str) -> None:
+        """备份目录只读：不允许把 .backup/ 当普通文档目录写入、修改或删除。
+
+        读回备份仍然允许（read_file 不调用本方法），这是文档里约定的恢复方式。
+        """
+        target = self.rt.workspace.resolve(path)
+        backup_root = self.rt.workspace.resolve(BACKUP_DIR)
+        # normcase：Windows 上 .BACKUP/ 与 .backup/ 是同一个目录，大小写不能绕过
+        target_s = os.path.normcase(str(target))
+        backup_s = os.path.normcase(str(backup_root))
+        if target_s == backup_s or target_s.startswith(backup_s + os.sep):
+            raise SandboxViolation(f"{BACKUP_DIR}/ 是自动备份目录，不允许写入、修改或删除：{path}")
+
+    def _err(self, e: BaseException) -> str:
+        """统一错误字符串，并把宿主机绝对路径换成相对路径，避免把本机目录结构喂给模型。"""
+        msg = str(e).replace(str(self.rt.workspace.root), ".")
+        return f"ERROR: {msg}" if msg else f"ERROR: {type(e).__name__}"
+
+    def _atomic_write(self, path: str, content: str) -> None:
+        """先写同目录临时文件再 os.replace，中途中断不会留下半截文档。"""
+        target = self.rt.workspace.resolve(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.tmp")
+        try:
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(tmp, target)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+
     def _backup(self, path: str) -> str | None:
         """把现有内容复制到 .backup/ 下，返回备份的相对路径；文件不存在时返回 None。"""
         source = self.rt.workspace.resolve(path)
@@ -44,20 +79,30 @@ class DocFileTools(MasToolkit):
         self.rt.workspace.write_text(dest, source.read_text(encoding="utf-8"))
         return dest
 
-    def read_file(self, path: str) -> str:
-        """读取工作区内的 .md / .txt 文件。
+    def read_file(self, path: str, max_chars: int = DEFAULT_READ_CHARS) -> str:
+        """读取工作区内的 .md / .txt 文件，默认最多返回 4000 字符。
 
         Args:
             path: 相对于工作区的路径。
+            max_chars: 最多返回的字符数；超出时截断并标注全文长度。传 0 表示返回全文。
         """
         try:
             self._check_suffix(path)
-            return self.rt.workspace.read_text(path)
+            if not self.rt.workspace.exists(path):
+                return f"ERROR: 文件不存在：{path}"
+            text = self.rt.workspace.read_text(path)
+            if max_chars > 0 and len(text) > max_chars:
+                return (
+                    f"{text[:max_chars]}\n\n"
+                    f"…[已截断：全文共 {len(text)} 字符，本次只返回前 {max_chars} 字符；"
+                    f"需要更多内容请传入更大的 max_chars]"
+                )
+            return text
         except Exception as e:  # 返回错误字符串，不让异常中断 agent
-            return f"ERROR: {e}"
+            return self._err(e)
 
     def write_file(self, path: str, content: str) -> str:
-        """新建或覆盖 .md / .txt 文件；覆盖已有文件前会把旧内容备份到 .backup/。
+        """新建或覆盖 .md / .txt 文件；覆盖前把旧内容备份到 .backup/，写入是原子的。
 
         Args:
             path: 相对于工作区的路径。
@@ -65,14 +110,15 @@ class DocFileTools(MasToolkit):
         """
         try:
             self._check_suffix(path)
+            self._check_not_backup(path)
             self._check_size(content)
             backup = self._backup(path)
-            self.rt.workspace.write_text(path, content)
+            self._atomic_write(path, content)
             if backup:
                 return f"已覆盖 {path}（{len(content)} 字符），旧版本备份在 {backup}"
             return f"已创建 {path}（{len(content)} 字符）"
         except Exception as e:
-            return f"ERROR: {e}"
+            return self._err(e)
 
     def edit_file(self, path: str, old: str, new: str) -> str:
         """把文件中的 old 文本替换为 new。old 必须恰好出现一次，修改前会备份。
@@ -84,6 +130,7 @@ class DocFileTools(MasToolkit):
         """
         try:
             self._check_suffix(path)
+            self._check_not_backup(path)
             if not old:
                 return "ERROR: old 不能为空"
             if not self.rt.workspace.exists(path):
@@ -97,10 +144,10 @@ class DocFileTools(MasToolkit):
             updated = text.replace(old, new, 1)
             self._check_size(updated)
             backup = self._backup(path)
-            self.rt.workspace.write_text(path, updated)
+            self._atomic_write(path, updated)
             return f"已修改 {path}（备份在 {backup}）"
         except Exception as e:
-            return f"ERROR: {e}"
+            return self._err(e)
 
     def delete_file(self, path: str) -> str:
         """删除工作区内的文件（需要人类批准），删除前会备份到 .backup/。
@@ -110,6 +157,7 @@ class DocFileTools(MasToolkit):
         """
         try:
             self._check_suffix(path)
+            self._check_not_backup(path)
             if not self.rt.workspace.exists(path):
                 return f"ERROR: 文件不存在：{path}"
             # 审批不通过时 Policy.check 抛 SandboxViolation，文件保持原样
@@ -118,7 +166,7 @@ class DocFileTools(MasToolkit):
             self.rt.workspace.delete(path)
             return f"已删除 {path}（备份在 {BACKUP_DIR}/{path}）"
         except Exception as e:
-            return f"ERROR: {e}"
+            return self._err(e)
 
     def list_files(self, path: str = ".") -> list[str]:
         """列出目录内容；目录以 / 结尾，备份目录 .backup/ 不列出。
@@ -135,4 +183,4 @@ class DocFileTools(MasToolkit):
                 if not entry.replace("\\", "/").startswith(f"{BACKUP_DIR}/")
             ]
         except Exception as e:
-            return [f"ERROR: {e}"]
+            return [self._err(e)]

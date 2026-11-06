@@ -6,10 +6,12 @@
 
 Agent 3 已实现代码工具、JUnit 测试验收、有界修复、Git commit / 审批 push 和结构化交接。默认 Docker，普通执行不注入凭据。独立运行、无 API 演示和后续对接方式见 [Agent 3 开发说明](docs/AGENT3.md)；执行底座见 [沙箱说明](docs/AGENT3_SANDBOX.md)。
 
+Agent 2（Searcher）和 Agent 4（Filer）已实现联网检索与 `.md` / `.txt` 文件工具：覆盖 / 编辑 / 删除前备份到 `.backup/`、删除需人类审批、按真实工具调用判定成败，见 [Agent 2 / Agent 4 开发说明](docs/AGENT2_AGENT4.md)。
+
 - 底座：[CAMEL-AI](https://github.com/camel-ai/camel) `0.2.90`（只用它的 ChatAgent / Workforce / 部分 Toolkit）
 - 模型：**只用 DeepSeek / HKGAI**，禁止 OpenAI / Anthropic
 - 记忆：每个 agent 一个目录，全部是本地 JSON
-- 沙箱：每个 agent 独立工作目录 + 独立 Docker 容器
+- 沙箱：每个 agent 独立工作目录；只有需要执行代码的 coder 使用独立 Docker 容器
 
 ## 快速开始
 
@@ -53,3 +55,4 @@ data/                      运行时生成，不入库：memory/<agent>/  worksp
 ## 文档
 
 - [模块接口](docs/interfaces.md)
+- [Agent 2 / Agent 4（Searcher / Filer）](docs/AGENT2_AGENT4.md)
