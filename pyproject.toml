@@ -17,6 +17,7 @@ dependencies = [
     "docker>=7.0",          # A：DockerExecutor
     "ddgs",                 # C：SearchToolkit.search_duckduckgo 依赖
     "beautifulsoup4>=4.12", # C：网页正文提取
+    "requests>=2.28",       # C：fetch_page 抓取网页
 ]
 
 [project.optional-dependencies]
