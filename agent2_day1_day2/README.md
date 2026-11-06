@@ -2,7 +2,9 @@
 
 这是 MAIE5221 NLP Pegasus 项目中 Agent2 的独立基础版本，完成接口定义和关键词搜索工具。输入关键词，输出统一的标题、URL、摘要、错误和耗时。
 
-目前无法访问团队 starter，因此本模块尚未继承它的 BaseAgent，也未验证 Agent1 的实际调用。`WebSearchAgent` 只是同步调用的薄封装；自动生成 query、网页正文提取、LLM 总结、memory 和 sandbox 留到后续阶段。
+最初 GitHub 连接器访问仓库返回 404；现已通过浏览器登录取得访问权限，并阅读 starter README，确认项目使用 CAMEL-AI 0.2.90、`MasAgent`、`MasToolkit` 和 `AgentRuntime`。本代码包以 `agent2_day1_day2/` 独立目录提交到 `agent2-web-search` 分支。
+
+本模块尚未接入 `MasAgent`，未运行 starter，也未验证 Agent1 的实际调用。`WebSearchAgent` 只是同步调用的薄封装；自动生成 query、网页正文提取、LLM 总结、memory 和 sandbox 留到后续阶段。
 
 ## 先运行离线示例
 
