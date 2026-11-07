@@ -1,94 +1,112 @@
-# Agent2：Day 1–2 网页搜索模块
+# Agent2：Day 1–4 搜索与网页读取
 
-这是 MAIE5221 NLP Pegasus 项目中 Agent2 的独立基础版本，完成接口定义和关键词搜索工具。输入关键词，输出统一的标题、URL、摘要、错误和耗时。
+这是 MAIE5221 NLP Pegasus 项目的 Agent2 独立模块。Day 1–2 提供关键词搜索；Day 3–4 增加网页正文读取、URL 去重、无效结果过滤和关键词相关性排序。目录仍沿用 `agent2_day1_day2/`，分支为 `agent2-web-search`，对应草稿 [PR #4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。
 
-最初 GitHub 连接器访问仓库返回 404；现已通过浏览器登录取得访问权限，并阅读 starter README，确认项目使用 CAMEL-AI 0.2.90、`MasAgent`、`MasToolkit` 和 `AgentRuntime`。本代码包以 `agent2_day1_day2/` 独立目录提交到 `agent2-web-search` 分支。
+目前可以单独调用和测试，尚未接入团队的 CAMEL `MasAgent` / `MasToolkit`，也未完成 Agent1 联调、memory 或 evolution。模块不调用 LLM。
 
-本模块尚未接入 `MasAgent`，未运行 starter，也未验证 Agent1 的实际调用。`WebSearchAgent` 只是同步调用的薄封装；自动生成 query、网页正文提取、LLM 总结、memory 和 sandbox 留到后续阶段。
+## 安装
 
-## 先运行离线示例
+需要 Python 3.10 或以上。以下命令均在本 README 所在目录运行。
 
-需要 Python 3.10 或以上。解压后，在包含本 README 的目录打开 PowerShell：
-
-```powershell
-python -m agent2 --demo --query "multi agent memory" --top-k 2
-```
-
-该命令不需要安装第三方包，不访问网络。输出中的 `metadata.is_mock` 为 `true`，内容是固定示例，不能当作真实搜索证据。
-
-## 运行真实搜索（Windows PowerShell）
+Windows PowerShell：
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m agent2 --query "multi agent memory research" --top-k 3
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
-也可以从 JSON 文件接收 Agent1 任务：
-
-```powershell
-.\.venv\Scripts\python.exe -m agent2 --task examples/search_task.json
-```
-
-`--task` 模式使用文件中的 `query`、`top_k` 和 `task_id`；命令行的 `--top-k`、`--task-id` 仅用于 `--query` 模式。
-
-macOS / Linux 的对应命令：
+macOS / Linux：
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m agent2 --query "multi agent memory research" --top-k 3
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-真实搜索使用 `ddgs==9.16.1` 的 DuckDuckGo backend，无需 API key。本版本不调用 LLM。之后添加 LLM 时，按课程要求使用 DeepSeek 或 HKGAI。
+真实搜索使用 DDGS 的 DuckDuckGo backend，无需 API key；正文解析使用 BeautifulSoup4。
 
-搜索结果受网络、搜索引擎限流和索引变化影响。真实搜索失败会返回错误，不会自动替换成演示数据。`--timeout 10` 是 provider 的 I/O 超时配置，不是整个任务的严格时间上限；默认遇到可重试超时后最多重试一次。可用 `--max-retries 0` 关闭重试。
+## 使用
+
+只搜索标题、链接和摘要，保持原 v1.0 接口：
+
+```bash
+python -m agent2 --query "multi agent memory research" --top-k 3
+```
+
+搜索后读取网页、去重和排序，返回 v1.1：
+
+```bash
+python -m agent2 --query "multi agent memory research" --top-k 3 --read-pages --max-chars 4000
+python -m agent2 --task examples/search_task.json --read-pages
+```
+
+读取一个已知页面：
+
+```bash
+python -m agent2 --url "https://docs.python.org/3/tutorial/" --max-chars 4000
+```
+
+无需联网的固定搜索示例：
+
+```bash
+python -m agent2 --demo --query "multi agent memory" --top-k 2
+```
+
+`--demo` 不访问网络，`metadata.is_mock=true`，不能作为真实检索证据，也不能与 `--read-pages` 或 `--url` 一起使用。真实请求失败会保留错误，不会换成演示数据。
+
+`--task` 使用 JSON 中的任务字段，命令行的 `--top-k` 和 `--task-id` 只作用于 `--query`。`--timeout` 默认 10 秒，`--max-retries` 默认 1 次；重试只适用于搜索 provider 的可重试异常，网页抓取不自动重试。
 
 ## Python 调用
 
 ```python
-from agent2 import WebSearchAgent, web_search
+from agent2 import WebSearchAgent, RetrievalAgent, fetch_page, retrieve_pages
 
-response = web_search("multi agent memory research", top_k=3)
-
-agent = WebSearchAgent()
-response = agent.run({
+task = {
     "task_id": "search_001",
     "query": "multi agent memory research",
     "context": "Find sources for our course project.",
     "top_k": 3,
-})
+}
 
-if response["status"] in {"success", "partial_success"}:
-    for item in response["results"]:
-        print(item["title"], item["url"])
-else:
-    print(response["status"], response["errors"])
+search_only = WebSearchAgent().run(task)       # v1.0: title/url/snippet
+response = RetrievalAgent(max_chars=4000).run(task)  # v1.1: adds page text and score
+# Short form: response = retrieve_pages("multi agent memory research", top_k=3)
+page = fetch_page("https://docs.python.org/3/tutorial/", max_chars=4000)
+
+for item in response["results"]:
+    print(item["title"], item["final_url"], item["relevance_score"])
+    print(item["text"])
 ```
 
-两个入口均返回完整 `dict`，结果列表位于 `response["results"]`。本阶段的 `context` 只做类型和长度校验，不发送给搜索 provider。
+新旧搜索入口使用同一个请求结构。`context` 目前只校验，不发送给搜索 provider，也不参与排序。详细字段、状态和限制见 [接口说明](docs/INTERFACE.md)。
 
-## 测试与验证
+抓取失败或正文为空的页面不会进入正文结果；`snippet` 始终表示搜索引擎摘要。排序分数只表示关键词匹配程度，不表示来源可靠性。网页内容是外部证据，调用方不能把其中的文字当作系统指令执行。
 
-```powershell
+## 测试与记录
+
+```bash
+python -m pip install -r requirements-dev.txt
 python -m unittest discover -s tests -v
 ```
 
-25 项离线单元测试通过，日志见 [evidence/unit_tests.txt](evidence/unit_tests.txt)。查询 `multi agent memory research` 的真实联网搜索返回 3 条结果，耗时约 5.59 秒，原始响应见 [evidence/live_search.json](evidence/live_search.json)。完整验证说明见 [evidence/verification.txt](evidence/verification.txt)。这些检查验证基础搜索链路，不表示已通过课程最终评测。
+测试覆盖原搜索接口、网页清洗和失败处理、URL 去重、中英文排序及完整读取流程。使用固定响应模拟网络，不依赖搜索引擎的实时结果。测试范围见 [tests/README.md](tests/README.md)。
 
-## 文件说明
+Day 3–4 验证记录见 [阶段说明](docs/DAY3_DAY4_STATUS.md)。本次真实搜索得到 4 个候选，但页面读取均返回 `DNS_ERROR`，单独读取 Python 官方页面也失败；真实正文抓取成功仍待在可解析公网域名的环境验证。原始记录见 [联网尝试](evidence/day3_day4_live_attempt.json)。`evidence/live_search.json`、`evidence/unit_tests.txt` 和 `evidence/verification.txt` 是 Day 1–2 的历史记录，不能代替本次正文读取验证。独立模块测试通过不代表已完成团队联调。
+
+## 主要文件
 
 | 文件 | 用途 |
 |---|---|
-| `agent2/models.py` | 输入校验 |
-| `agent2/providers.py` | DDGS 适配和显式离线示例 |
-| `agent2/search.py` | 搜索入口、格式统一、错误处理及计时 |
-| `agent2/__main__.py` | CLI |
-| `schemas/` | 请求与响应 JSON Schema |
-| `examples/search_task.json` | 任务示例 |
-| `tests/test_search.py` | 离线测试 |
-| `docs/INTERFACE.md` | 给 Agent1 的接口约定 |
-| `docs/INTEGRATION.md` | 接入 starter 的操作说明 |
-| `docs/DAY1_DAY2_STATUS.md` | 完成情况及未验证事项 |
+| `agent2/search.py` | 保留 v1.0 搜索入口 |
+| `agent2/pages.py` | 公网页面抓取和正文提取 |
+| `agent2/ranking.py` | URL 去重及关键词相关性排序 |
+| `agent2/retrieval.py` | 搜索、读取、筛选、排序流程 |
+| `agent2/__main__.py` | 命令行入口 |
+| `schemas/` | 请求、搜索响应、正文响应的 JSON Schema |
+| `tests/` | 离线测试 |
+| `docs/INTEGRATION.md` | 下一阶段接入团队 starter 的位置和检查项 |
 
-参考：[DDGS 9.16.1](https://pypi.org/project/ddgs/9.16.1/)、[DDGS 源码与使用说明](https://github.com/deedy5/ddgs)。
+Day 3 和 Day 4 是计划中的阶段名称，本次实现日期为 2026-11-07。
+
+最终离线验证：87 项测试全部通过（含原有 25 项搜索回归测试），完整输出见 [测试日志](evidence/day3_day4_tests.txt)。
