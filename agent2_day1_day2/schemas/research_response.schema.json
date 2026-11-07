@@ -1,0 +1,222 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "status",
+    "query",
+    "generated_query",
+    "evidence_summary",
+    "sources",
+    "errors",
+    "execution_time",
+    "metadata"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.2"
+    },
+    "task_id": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "status": {
+      "enum": [
+        "success",
+        "partial_success",
+        "no_results",
+        "error"
+      ]
+    },
+    "query": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "generated_query": {
+      "type": "string",
+      "maxLength": 500
+    },
+    "evidence_summary": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "statement",
+          "citations"
+        ],
+        "properties": {
+          "statement": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1500
+          },
+          "citations": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^S[1-5]$"
+            }
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "title",
+          "url",
+          "final_url",
+          "text",
+          "truncated",
+          "relevance_score"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^S[1-5]$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[hH][tT][tT][pP][sS]?://\\S+$"
+          },
+          "final_url": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[hH][tT][tT][pP][sS]?://\\S+$"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "relevance_score": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          }
+        }
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "execution_time": {
+      "type": "number",
+      "minimum": 0
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "model_calls",
+        "is_mock",
+        "requested_top_k",
+        "sources_used",
+        "retrieval_status",
+        "content_is_untrusted"
+      ],
+      "properties": {
+        "model": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "model_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "is_mock": {
+          "type": "boolean"
+        },
+        "requested_top_k": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 5
+        },
+        "sources_used": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "retrieval_status": {
+          "enum": [
+            "not_started",
+            "success",
+            "partial_success",
+            "no_results",
+            "error"
+          ]
+        },
+        "content_is_untrusted": {
+          "const": true
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent2 Research Response v1.2",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "success",
+              "partial_success"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "evidence_summary": {
+            "minItems": 1
+          },
+          "sources": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}
