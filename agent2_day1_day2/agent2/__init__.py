@@ -2,7 +2,7 @@
 
 from .search import WebSearchAgent, web_search
 
-__all__ = ["WebSearchAgent", "web_search", "RetrievalAgent", "retrieve_pages", "fetch_page"]
+__all__ = ["WebSearchAgent", "web_search", "RetrievalAgent", "retrieve_pages", "fetch_page", "ResearchAgent", "research"]
 
 
 def __getattr__(name):
@@ -13,4 +13,7 @@ def __getattr__(name):
     if name == "fetch_page":
         from .pages import fetch_page
         return fetch_page
+    if name in {"ResearchAgent", "research"}:
+        from .research import ResearchAgent, research
+        return {"ResearchAgent": ResearchAgent, "research": research}[name]
     raise AttributeError(name)

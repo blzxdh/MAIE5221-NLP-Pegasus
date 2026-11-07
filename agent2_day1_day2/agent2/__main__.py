@@ -19,18 +19,27 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--max-retries", type=int, default=1)
     parser.add_argument("--demo", action="store_true", help="Use fixed offline examples; never real search")
-    parser.add_argument("--read-pages", action="store_true", help="Fetch, deduplicate, and rank search results")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--read-pages", action="store_true", help="Fetch, deduplicate, and rank search results")
+    mode.add_argument("--research", action="store_true", help="Generate a query and summarize fetched evidence with DeepSeek/HKGAI")
     parser.add_argument("--max-chars", type=int, default=4000, help="Maximum extracted characters per page")
     args = parser.parse_args()
-    if args.demo and (args.read_pages or args.url):
+    if args.demo and (args.read_pages or args.url or args.research):
         parser.error("--demo supports search only; demo URLs must not be fetched")
+    if args.url and args.research:
+        parser.error("--research requires --query or --task")
     if args.url:
         from .pages import fetch_page
         result = fetch_page(args.url, max_chars=args.max_chars, timeout=args.timeout)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result['status'] == 'success' else 1
     provider = MockProvider() if args.demo else DDGSProvider()
-    if args.read_pages:
+    if args.research:
+        from .research import ResearchAgent
+        from .retrieval import RetrievalAgent
+        agent = ResearchAgent(retriever=RetrievalAgent(provider, timeout=args.timeout,
+                              max_retries=args.max_retries, max_chars=args.max_chars))
+    elif args.read_pages:
         from .retrieval import RetrievalAgent
         agent = RetrievalAgent(provider, timeout=args.timeout,
                                max_retries=args.max_retries, max_chars=args.max_chars)

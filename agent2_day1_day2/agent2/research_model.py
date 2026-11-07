@@ -1,0 +1,105 @@
+"""Small model boundary for the two-step research workflow."""
+
+import asyncio
+import math
+import os
+from typing import Protocol
+
+
+class ResearchModel(Protocol):
+    def complete(self, system_prompt: str, user_prompt: str) -> str:
+        """Return one text response without executing tools."""
+
+
+class ModelError(Exception):
+    """An error whose code and message are safe to return to the planner."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+class CamelResearchModel:
+    """Use the project's DeepSeek/HKGAI factory, with no tool access.
+
+    An explicitly supplied backend is useful for CAMEL's offline StubModel
+    and must otherwise obey the project's provider policy. Each completion
+    uses a new ChatAgent, so one task cannot read another task's chat history.
+    The async model request is cancelled when the completion timeout expires.
+    """
+
+    name = "camel"
+
+    def __init__(self, backend=None, *, timeout=30):
+        self.backend = backend
+        self.timeout = timeout
+        model_type = getattr(backend, "model_type", "")
+        self.is_mock = str(getattr(model_type, "value", model_type)).lower() == "stub"
+
+    def _backend(self):
+        if self.backend is not None:
+            # An injected live backend must obey the same course policy as the
+            # default factory. Explicit STUB backends remain available offline.
+            if self.is_mock:
+                return self.backend
+            try:
+                from camel.models import DeepSeekModel, OpenAICompatibleModel
+                allowed = isinstance(self.backend, DeepSeekModel)
+                if type(self.backend) is OpenAICompatibleModel:
+                    allowed = bool(os.getenv('HKGAI_BASE_URL') and os.getenv('HKGAI_MODEL'))
+                    allowed = allowed and getattr(self.backend, '_url', None) == os.getenv('HKGAI_BASE_URL')
+                    allowed = allowed and str(self.backend.model_type) == os.getenv('HKGAI_MODEL')
+            except ImportError:
+                raise ModelError('MODEL_CONFIG_ERROR', 'Install CAMEL to use the research model.') from None
+            if not allowed:
+                raise ModelError('MODEL_CONFIG_ERROR', 'The supplied research backend must use DeepSeek or configured HKGAI.')
+            return self.backend
+        provider = os.getenv("MAS_LLM_PROVIDER", "deepseek").lower()
+        if provider not in {"deepseek", "hkgai"}:
+            raise ModelError("MODEL_CONFIG_ERROR", "Research requires DeepSeek or HKGAI.")
+        required = ("DEEPSEEK_API_KEY",) if provider == "deepseek" else (
+            "HKGAI_API_KEY", "HKGAI_MODEL", "HKGAI_BASE_URL")
+        if not all(os.getenv(key, "").strip() for key in required):
+            raise ModelError("MODEL_CONFIG_ERROR", f"Configure the {provider} credentials before research.")
+        try:
+            from mas.llm import create_model
+            self.backend = create_model(provider=provider, temperature=0.2,
+                                        timeout=self.timeout, max_retries=0)
+        except ImportError:
+            raise ModelError("MODEL_CONFIG_ERROR", "Install the project to enable its CAMEL model adapter.") from None
+        except Exception:
+            raise ModelError("MODEL_CONFIG_ERROR", "The research model could not be configured.") from None
+        return self.backend
+
+    def complete(self, system_prompt: str, user_prompt: str) -> str:
+        if (type(self.timeout) not in (int, float) or not math.isfinite(self.timeout)
+                or not 0 < self.timeout <= 60):
+            raise ModelError("MODEL_CONFIG_ERROR", "Model timeout must be in (0, 60].")
+        if (not isinstance(system_prompt, str) or len(system_prompt) > 5000
+                or not isinstance(user_prompt, str) or len(user_prompt) > 40000):
+            raise ModelError("MODEL_INPUT_ERROR", "The model input exceeds its text budget.")
+        backend = self._backend()
+        try:
+            from camel.agents import ChatAgent
+            agent = ChatAgent(system_message=system_prompt, model=backend,
+                              tools=[], external_tools=[], message_window_size=4,
+                              max_iteration=1, retry_attempts=1, step_timeout=self.timeout)
+
+            async def request():
+                return await asyncio.wait_for(agent.astep(user_prompt), timeout=self.timeout)
+
+            response = asyncio.run(request())
+            messages = response.msgs if response is not None else []
+            text = messages[0].content if len(messages) == 1 else None
+            if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+                raise ModelError("MODEL_RESPONSE_ERROR", "The model returned empty or oversized text.")
+            return text
+        except ModelError:
+            raise
+        except TimeoutError:
+            raise ModelError("MODEL_TIMEOUT", "The research model timed out.") from None
+        except ImportError:
+            raise ModelError("MODEL_CONFIG_ERROR", "Install CAMEL to use the research model.") from None
+        except Exception:
+            raise ModelError("MODEL_ERROR", "The research model call failed.") from None
