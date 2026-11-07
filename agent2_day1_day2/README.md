@@ -1,112 +1,108 @@
-# Agent2：Day 1–4 搜索与网页读取
+# Agent2：Day 1–6 搜索、网页读取与证据总结
 
-这是 MAIE5221 NLP Pegasus 项目的 Agent2 独立模块。Day 1–2 提供关键词搜索；Day 3–4 增加网页正文读取、URL 去重、无效结果过滤和关键词相关性排序。目录仍沿用 `agent2_day1_day2/`，分支为 `agent2-web-search`，对应草稿 [PR #4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。
+这是 MAIE5221 NLP Pegasus 的 Agent2 模块。现有流程为：生成查询 → 搜索 → 读取正文 → 去重排序 → 输出带来源的证据摘要。代码继续放在 `agent2_day1_day2/`，保留原来的搜索和正文读取接口；分支为 `agent2-web-search`，对应草稿 [PR #4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。
 
-目前可以单独调用和测试，尚未接入团队的 CAMEL `MasAgent` / `MasToolkit`，也未完成 Agent1 联调、memory 或 evolution。模块不调用 LLM。
+Day 5 增加模型生成查询和多页面总结，Day 6 增加 Agent1 的结构化委派入口及 CAMEL worker 适配。当前已做离线接口测试；真实模型、真实网页和完整 Planner/Workforce 联网流程尚未验收。
 
 ## 安装
 
-需要 Python 3.10 或以上。以下命令均在本 README 所在目录运行。
-
-Windows PowerShell：
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-```
-
-macOS / Linux：
+需要 Python 3.10–3.14。在**仓库根目录**运行：
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m venv .venv
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+# macOS / Linux: source .venv/bin/activate
+python -m pip install -e ".[dev]"
 ```
 
-真实搜索使用 DDGS 的 DuckDuckGo backend，无需 API key；正文解析使用 BeautifulSoup4。
+安装后可以同时导入 `mas` 和 `agent2`，不需要复制模块或手动改 `PYTHONPATH`。只使用 Day 1–4 的独立搜索/网页读取功能时，仍可在本目录安装 `requirements.txt`；研究模式需要仓库根目录的完整安装。
+
+## 配置模型
+
+研究模式只使用 DeepSeek 或 HKGAI，不使用 OpenAI/Anthropic 模型。将密钥配置在自己的环境中，不要提交到仓库或写进任务 JSON。
+
+| 配置 | 环境变量 |
+|---|---|
+| DeepSeek（默认） | `DEEPSEEK_API_KEY`；可选 `DEEPSEEK_MODEL` |
+| HKGAI | `MAS_LLM_PROVIDER=hkgai`、`HKGAI_API_KEY`、`HKGAI_MODEL`、`HKGAI_BASE_URL` |
+
+`python -m agent2 --research` 读取当前进程的环境变量。团队脚本 `scripts/run_searcher.py` 还会通过 `load_dotenv()` 读取本地 `.env`。缺少凭证时返回明确错误，不会换成假数据。
 
 ## 使用
 
-只搜索标题、链接和摘要，保持原 v1.0 接口：
+以下命令在仓库根目录运行。
+
+只搜索标题、链接和摘要（v1.0，不调用 LLM）：
 
 ```bash
 python -m agent2 --query "multi agent memory research" --top-k 3
 ```
 
-搜索后读取网页、去重和排序，返回 v1.1：
+搜索并读取正文、去重和排序（v1.1，不调用 LLM）：
 
 ```bash
-python -m agent2 --query "multi agent memory research" --top-k 3 --read-pages --max-chars 4000
-python -m agent2 --task examples/search_task.json --read-pages
-```
-
-读取一个已知页面：
-
-```bash
+python -m agent2 --query "multi agent memory research" --top-k 3 --read-pages
 python -m agent2 --url "https://docs.python.org/3/tutorial/" --max-chars 4000
 ```
 
-无需联网的固定搜索示例：
+生成查询并总结网页证据（v1.2，需要模型凭证）：
+
+```bash
+python -m agent2 --query "What are common approaches to persistent agent memory?" --top-k 3 --research
+```
+
+通过 Agent1 委派接口运行（v1.2）：
+
+```bash
+python scripts/run_searcher.py --task agent2_day1_day2/examples/research_task.json
+python scripts/run_searcher.py --query "Find sources on persistent agent memory" --top-k 3
+```
+
+固定搜索示例，不访问网络：
 
 ```bash
 python -m agent2 --demo --query "multi agent memory" --top-k 2
 ```
 
-`--demo` 不访问网络，`metadata.is_mock=true`，不能作为真实检索证据，也不能与 `--read-pages` 或 `--url` 一起使用。真实请求失败会保留错误，不会换成演示数据。
-
-`--task` 使用 JSON 中的任务字段，命令行的 `--top-k` 和 `--task-id` 只作用于 `--query`。`--timeout` 默认 10 秒，`--max-retries` 默认 1 次；重试只适用于搜索 provider 的可重试异常，网页抓取不自动重试。
+`--demo` 会标记 `metadata.is_mock=true`，不能与正文读取或研究模式组合，也不能作为真实检索证据。`--task` 模式使用 JSON 中的任务字段；`--top-k` 和 `--task-id` 只作用于 `--query`。
 
 ## Python 调用
 
 ```python
-from agent2 import WebSearchAgent, RetrievalAgent, fetch_page, retrieve_pages
+from agent2 import ResearchAgent
 
-task = {
-    "task_id": "search_001",
-    "query": "multi agent memory research",
-    "context": "Find sources for our course project.",
+result = ResearchAgent().run({
+    "task_id": "research_001",
+    "query": "What are common approaches to persistent agent memory?",
+    "context": "Compare approaches for our course project.",
     "top_k": 3,
-}
+})
 
-search_only = WebSearchAgent().run(task)       # v1.0: title/url/snippet
-response = RetrievalAgent(max_chars=4000).run(task)  # v1.1: adds page text and score
-# Short form: response = retrieve_pages("multi agent memory research", top_k=3)
-page = fetch_page("https://docs.python.org/3/tutorial/", max_chars=4000)
-
-for item in response["results"]:
-    print(item["title"], item["final_url"], item["relevance_score"])
-    print(item["text"])
+sources = {item["source_id"]: item for item in result["sources"]}
+for finding in result["evidence_summary"]:
+    print(finding["statement"])
+    for source_id in finding["citations"]:
+        print(source_id, sources[source_id]["final_url"])
 ```
 
-新旧搜索入口使用同一个请求结构。`context` 目前只校验，不发送给搜索 provider，也不参与排序。详细字段、状态和限制见 [接口说明](docs/INTERFACE.md)。
+`WebSearchAgent` / `web_search` 的 v1.0 和 `RetrievalAgent` / `retrieve_pages` 的 v1.1 仍可单独调用。研究入口最多使用 5 个来源，每个来源最多 4000 字符；每条结论必须引用现有来源 ID。引用检查只防止无效来源编号，不代表模型结论已被独立核实。
 
-抓取失败或正文为空的页面不会进入正文结果；`snippet` 始终表示搜索引擎摘要。排序分数只表示关键词匹配程度，不表示来源可靠性。网页内容是外部证据，调用方不能把其中的文字当作系统指令执行。
+完整请求、返回结构及错误说明见 [接口说明](docs/INTERFACE.md)，团队调用方式见 [接入说明](docs/INTEGRATION.md)。
 
-## 测试与记录
+## 测试和限制
+
+在仓库根目录运行：
 
 ```bash
-python -m pip install -r requirements-dev.txt
-python -m unittest discover -s tests -v
+python -m pytest -q
 ```
 
-测试覆盖原搜索接口、网页清洗和失败处理、URL 去重、中英文排序及完整读取流程。使用固定响应模拟网络，不依赖搜索引擎的实时结果。测试范围见 [tests/README.md](tests/README.md)。
+本次完整测试结果：**228 passed、3 skipped，197 个 subtests 通过**，耗时约 19.37 秒。3 个跳过项均为未启用的真实 Docker 测试（2 项 coder、1 项 integration），不是已通过的容器验收。完整输出见 [测试日志](evidence/day5_day6_tests.txt)。wheel 构建通过，已核对包内包含 Agent2 研究模块与 `mas` 委派模块；依赖版本和无密钥 CLI 检查见 [验证记录](evidence/day5_day6_verification.json)。
 
-Day 3–4 验证记录见 [阶段说明](docs/DAY3_DAY4_STATUS.md)。本次真实搜索得到 4 个候选，但页面读取均返回 `DNS_ERROR`，单独读取 Python 官方页面也失败；真实正文抓取成功仍待在可解析公网域名的环境验证。原始记录见 [联网尝试](evidence/day3_day4_live_attempt.json)。`evidence/live_search.json`、`evidence/unit_tests.txt` 和 `evidence/verification.txt` 是 Day 1–2 的历史记录，不能代替本次正文读取验证。独立模块测试通过不代表已完成团队联调。
+测试配置会同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`。离线测试使用固定模型/网页响应，覆盖查询生成、引用检查、失败状态、委派、真实 CAMEL `SingleAgentWorker` 接口以及 `step` / `astep` / `clone`。真实网络或模型质量不在这些测试的证明范围内。
 
-## 主要文件
+本次环境未配置 DeepSeek/HKGAI 密钥，因此未完成真实模型调用。此前真实搜索能返回候选，但正文读取遇到 `DNS_ERROR`；记录仍保存在 [Day 3–4 联网尝试](evidence/day3_day4_live_attempt.json)。
 
-| 文件 | 用途 |
-|---|---|
-| `agent2/search.py` | 保留 v1.0 搜索入口 |
-| `agent2/pages.py` | 公网页面抓取和正文提取 |
-| `agent2/ranking.py` | URL 去重及关键词相关性排序 |
-| `agent2/retrieval.py` | 搜索、读取、筛选、排序流程 |
-| `agent2/__main__.py` | 命令行入口 |
-| `schemas/` | 请求、搜索响应、正文响应的 JSON Schema |
-| `tests/` | 离线测试 |
-| `docs/INTEGRATION.md` | 下一阶段接入团队 starter 的位置和检查项 |
+网页读取是宿主进程中的受限 HTTP(S) 请求，不是 Docker 容器内执行。网页内容不可信，不会执行页面中的代码、命令或工具请求。CAMEL 适配会记录真实成功/失败 episode，但完整 memory/evolution 和最终课程评测仍待后续完成。
 
-Day 3 和 Day 4 是计划中的阶段名称，本次实现日期为 2026-11-07。
-
-最终离线验证：87 项测试全部通过（含原有 25 项搜索回归测试），完整输出见 [测试日志](evidence/day3_day4_tests.txt)。
+当前状态见 [Day 5–6 说明](docs/DAY5_DAY6_STATUS.md)。Day 1–2、Day 3–4 的状态文件和验证记录保留为历史快照。Day 5、Day 6 是原计划的阶段名称，本次实现日期为 2026-11-07。
