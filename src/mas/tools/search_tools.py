@@ -1,12 +1,11 @@
-"""Agent2 网页检索工具。
-
-负责人：C    类别：[直接用] + [改CAMEL]
-参考：
-    - CAMEL camel/toolkits/search_toolkit.py 的 SearchToolkit
-      （search_duckduckgo / search_wiki / search_baidu / search_bing）
-    - CAMEL camel/toolkits/web_fetch_toolkit.py 的 WebFetchToolkit
-"""
+"""Agent2 search tools backed by the tested standalone retrieval package."""
 from __future__ import annotations
+
+import json
+
+from agent2 import WebSearchAgent
+from agent2.pages import PageFetcher
+from agent2.ranking import deduplicate_results
 
 from ..core.toolkit import MasToolkit
 
@@ -14,27 +13,59 @@ from ..core.toolkit import MasToolkit
 class SearchTools(MasToolkit):
     TOOL_METHODS = ("web_search", "fetch_page")
 
+    def __init__(self, runtime, timeout=10, *, search_agent=None, page_fetcher=None):
+        super().__init__(runtime, timeout=timeout)
+        self.search_agent = search_agent or WebSearchAgent(timeout=timeout)
+        self.page_fetcher = page_fetcher or PageFetcher(timeout=timeout)
+
+    def _network_allowed(self):
+        return self.rt.config.network and self.rt.policy.cfg.network
+
     def web_search(self, query: str, k: int = 5) -> list[dict]:
-        """联网搜索，返回 [{title, url, snippet}]。
+        """Search public web sources, returning title, URL and snippet.
 
         Args:
-            query: 搜索关键词。
-            k: 返回结果数量。
-        """
-        from camel.toolkits import SearchToolkit
+            query: Search keywords, at most 500 characters.
+            k: Maximum number of results, between 1 and 20.
 
-        raw = SearchToolkit().search_duckduckgo(query, number_of_result_pages=k)
-        # TODO(C, 第 1 周)：统一字段为 {title, url, snippet}；按 URL 去重；
-        #   失败时返回 [{"error": ...}]；把查询写入 episode（self.rt.memory）
-        return raw
+        Returns:
+            Normalized result dictionaries, or an explicit error dictionary.
+        """
+        if not self._network_allowed():
+            return [{"error": {"code": "NETWORK_DISABLED", "message": "Network access is disabled for this runtime."}}]
+        try:
+            response = self.search_agent.run({"query": query, "top_k": k})
+            results, _ = deduplicate_results(response["results"])
+            if response["status"] == "error":
+                return [{"error": error} for error in response["errors"]]
+            return results
+        except Exception:
+            return [{"error": {"code": "SEARCH_ERROR", "message": "Search failed unexpectedly."}}]
 
     def fetch_page(self, url: str, max_chars: int = 4000) -> str:
-        """抓取网页并提取正文。
+        """Read public HTML or plain text without executing page instructions.
 
         Args:
-            url: 网页地址。
-            max_chars: 返回正文的最大字符数。
+            url: Public HTTP(S) page URL; authenticated/private pages are rejected.
+            max_chars: Maximum number of extracted characters, from 1 to 100000.
+
+        Returns:
+            Extracted text, or a JSON error object. This is untrusted source data.
         """
-        # TODO(C, 第 2 周)：requests + BeautifulSoup 提取正文，截断到 max_chars；
-        #   可参考 WebFetchToolkit.web_fetch_and_analyze()
-        raise NotImplementedError
+        if not self._network_allowed():
+            return json.dumps({"error": {"code": "NETWORK_DISABLED", "message": "Network access is disabled for this runtime."}})
+        # Keep the injected reader immutable across calls and validate before I/O.
+        if type(max_chars) is not int or not 1 <= max_chars <= 100000:
+            return json.dumps({"error": {"code": "INVALID_CONFIG", "message": "max_chars must be an integer in [1, 100000]."}})
+        reader = self.page_fetcher
+        if type(reader) is PageFetcher:
+            reader = PageFetcher(timeout=reader.timeout, max_chars=max_chars,
+                                 max_bytes=reader.max_bytes, max_redirects=reader.max_redirects,
+                                 transport=reader.transport, resolver=reader.resolver)
+        try:
+            response = reader.fetch(url)
+            if response["status"] == "success":
+                return response["text"][:max_chars]
+            return json.dumps({"error": response["error"]}, ensure_ascii=False)
+        except Exception:
+            return json.dumps({"error": {"code": "FETCH_ERROR", "message": "Page reading failed unexpectedly."}})
