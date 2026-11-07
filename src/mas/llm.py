@@ -13,7 +13,8 @@ import os
 FORBIDDEN_PROVIDERS = {"openai", "anthropic"}
 
 
-def create_model(provider: str | None = None, temperature: float = 0.2):
+def create_model(provider: str | None = None, temperature: float = 0.2, *,
+                 timeout: float | None = None, max_retries: int = 3):
     """返回 CAMEL 的 BaseModelBackend。
 
     provider: "deepseek"（默认）或 "hkgai"；也可用环境变量 MAS_LLM_PROVIDER 指定。
@@ -32,6 +33,7 @@ def create_model(provider: str | None = None, temperature: float = 0.2):
             model_type=os.getenv("DEEPSEEK_MODEL", ModelType.DEEPSEEK_CHAT.value),
             model_config_dict=cfg,
             api_key=os.getenv("DEEPSEEK_API_KEY"),
+            timeout=timeout, max_retries=max_retries,
         )
     if provider == "hkgai":
         # HKGAI 按 OpenAI 兼容接口接入；base_url / model 名称按课程提供的信息填写
@@ -41,6 +43,7 @@ def create_model(provider: str | None = None, temperature: float = 0.2):
             model_config_dict=cfg,
             api_key=os.getenv("HKGAI_API_KEY"),
             url=os.environ["HKGAI_BASE_URL"],
+            timeout=timeout, max_retries=max_retries,
         )
     if provider == "stub":
         # 仅用于离线单元测试：CAMEL 自带的 StubModel，固定返回 "Lorem Ipsum"，不发网络请求
