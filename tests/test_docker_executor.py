@@ -1,13 +1,14 @@
 """Docker 生命周期与执行边界：用假 Docker daemon 离线验证，无需 API key。"""
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from mas.core import AgentRuntime
-from mas.sandbox import DockerExecutor, Policy, SandboxPolicy, SandboxViolation, Workspace
-from mas.sandbox.executor import make_executor
+from mas.sandbox import DockerExecutor, LocalExecutor, Policy, SandboxPolicy, SandboxViolation, Workspace
+from mas.sandbox.executor import _docker_environment, make_executor
 
 
 @pytest.fixture
@@ -151,15 +152,69 @@ def test_git_argv_approval_requested_once(docker_env, args):
     approval.assert_called_once()
 
 
-def test_runtime_defaults_to_docker_for_coder_and_closes_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("agent_id", ["coder", "filer", "searcher"])
+def test_runtime_defaults_to_docker_and_closes_it(tmp_path, monkeypatch, agent_id):
     client, container = Mock(), Mock()
     client.containers.create.return_value = container
     monkeypatch.setattr("docker.from_env", Mock(return_value=client))
-    with AgentRuntime("coder", data_root=tmp_path) as runtime:
+    with AgentRuntime(agent_id, data_root=tmp_path) as runtime:
+        assert runtime.backend == "docker"
         assert isinstance(runtime.executor, DockerExecutor)
     container.remove.assert_called_once_with(force=True)
     runtime.close()
     container.remove.assert_called_once()
+
+
+def test_local_backend_requires_explicit_selection(tmp_path, monkeypatch):
+    connect = Mock()
+    monkeypatch.setattr("docker.from_env", connect)
+    with AgentRuntime("filer", data_root=tmp_path, backend="local") as runtime:
+        assert isinstance(runtime.executor, LocalExecutor)
+    connect.assert_not_called()
+
+
+def test_legacy_local_selection_still_works(tmp_path):
+    with AgentRuntime("coder", data_root=tmp_path, prefer_docker=False) as runtime:
+        assert runtime.backend == "local"
+        assert isinstance(runtime.executor, LocalExecutor)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"backend": "auto"}, {"backend": "local", "prefer_docker": True},
+    {"backend": "docker", "prefer_docker": False},
+])
+def test_invalid_backend_rejected_before_connection(tmp_path, monkeypatch, kwargs):
+    connect = Mock()
+    monkeypatch.setattr("docker.from_env", connect)
+    with pytest.raises(ValueError):
+        AgentRuntime("filer", data_root=tmp_path, **kwargs)
+    connect.assert_not_called()
+
+
+def test_factory_defaults_to_docker_and_does_not_fall_back(docker_env, monkeypatch):
+    ex, _, _, connect = docker_env
+    connect.side_effect = OSError("daemon unavailable")
+    local = Mock()
+    monkeypatch.setattr("mas.sandbox.executor.LocalExecutor", local)
+    with pytest.raises(RuntimeError, match="不会降级"):
+        make_executor(ex.workspace, ex.policy)
+    local.assert_not_called()
+
+
+def test_desktop_socket_selected_without_default_socket(tmp_path, monkeypatch):
+    for key in ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    monkeypatch.setattr(Path, "is_socket", lambda self: True)
+    monkeypatch.setenv("GITHUB_TOKEN", "not-part-of-docker-connection")
+    environment = _docker_environment()
+    assert environment == {"DOCKER_HOST": f"unix://{tmp_path}/.docker/run/docker.sock"}
+
+
+def test_explicit_docker_host_is_preserved(monkeypatch):
+    monkeypatch.setenv("DOCKER_HOST", "unix:///explicit/docker.sock")
+    assert _docker_environment()["DOCKER_HOST"] == "unix:///explicit/docker.sock"
 
 
 def test_closing_unused_runtime_does_not_start_docker(tmp_path, monkeypatch):

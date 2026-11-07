@@ -13,17 +13,19 @@ from ..config import Settings, data_dir, load_settings, memory_dir, workspace_di
 from ..memory import MemoryManager
 from ..sandbox import Policy, SandboxPolicy, Workspace, make_executor
 from ..sandbox.policy import ApprovalFn
+from ..sandbox.executor import execution_backend
 
 
 class AgentRuntime:
     def __init__(self, agent_id: str, *, data_root: Path | str | None = None,
                  approval_fn: ApprovalFn | None = None, prefer_docker: bool | None = None,
-                 settings: Settings | None = None):
+                 settings: Settings | None = None, backend: str | None = None):
         self.settings = settings or load_settings()
         if agent_id not in self.settings.agents:
             raise KeyError(f"未在 configs/agents.yaml 中配置：{agent_id}")
         self.agent_id = agent_id
         self.config = self.settings.agents[agent_id]
+        self.backend = execution_backend(backend, prefer_docker)
         base = Path(data_root).resolve() if data_root else data_dir()
 
         self.workspace = Workspace(agent_id, workspace_dir(base))
@@ -35,8 +37,6 @@ class AgentRuntime:
                           timeout_s=sb.get("timeout_s", 60), secrets=list(self.config.secrets)),
             approval_fn=approval_fn,
         )
-        # coder 会运行生成代码，默认必须使用 Docker；False 仅用于可信本地调试。
-        self._prefer_docker = (agent_id == "coder") if prefer_docker is None else prefer_docker
         self._executor = None
 
     @property
@@ -45,12 +45,12 @@ class AgentRuntime:
         if not self.config.needs_sandbox:
             raise RuntimeError(f"{self.agent_id} 不需要执行环境（needs_sandbox=false）")
         if self._executor is None:
-            self._executor = make_executor(self.workspace, self.policy, self._prefer_docker,
+            self._executor = make_executor(self.workspace, self.policy, backend=self.backend,
                                            image=self.settings.sandbox.get("image", "maie5221-mas-sandbox:latest"))
         return self._executor
 
     def __repr__(self) -> str:
-        return f"AgentRuntime({self.agent_id!r}, workspace={self.workspace.root})"
+        return f"AgentRuntime({self.agent_id!r}, backend={self.backend!r}, workspace={self.workspace.root})"
 
     def close(self) -> None:
         """清理已创建的执行器；不会为清理操作额外启动 Docker。"""
