@@ -49,7 +49,7 @@
           },
           "url": {
             "type": "string",
-            "pattern": "^https?://\\S+$"
+            "pattern": "^[hH][tT][tT][pP][sS]?://\\S+$"
           },
           "snippet": {
             "type": "string"
