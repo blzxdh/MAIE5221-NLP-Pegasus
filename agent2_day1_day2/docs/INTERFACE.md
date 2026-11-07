@@ -2,7 +2,7 @@
 
 ## 请求
 
-`WebSearchAgent().run(task)` 和 `RetrievalAgent().run(task)` 接受相同的任务字典：
+`WebSearchAgent().run(task)` 和 `RetrievalAgent().run(task)` 接受下列任务字典。新增 `ResearchAgent().run(task)` 沿用相同字段，但 `top_k` 限为 1–5，`context` 会作为模型的上下文数据。
 
 ```json
 {
@@ -17,10 +17,10 @@
 |---|---|---|
 | `query` | 必填字符串；原始长度最多 500；去除首尾空白后不能为空 | 无 |
 | `task_id` | 字符串，最多 200 字符，原样返回 | `""` |
-| `context` | 字符串，最多 10000 字符；当前不参与搜索或排序 | `""` |
+| `context` | 字符串，最多 10000 字符；v1.0/v1.1 不参与检索，v1.2 交给模型作为上下文 | `""` |
 | `top_k` | Python 整数 1–20，拒绝布尔值、字符串和浮点数 | `5` |
 
-未知字段会被拒绝。`context` 不发送给 provider，也不回显到结果中。请求 Schema 为 `schemas/search_request.schema.json`。JSON Schema 的 `integer` 按数值含义接受 `2.0`，Python 运行时要求 `type(top_k) is int`，因此调用时传 `2`。
+未知字段会被拒绝。v1.0/v1.1 的 `context` 不发送给 provider，也不回显到结果中。请求 Schema 为 `schemas/search_request.schema.json`。JSON Schema 的 `integer` 按数值含义接受 `2.0`，Python 运行时要求 `type(top_k) is int`，因此调用时传 `2`。
 
 ## 搜索响应 v1.0
 
@@ -101,3 +101,58 @@ v1.0 的成功结果指有效搜索条目，不代表网页正文可读。两种
 `timeout` 必须为 `(0, 60]` 内的有限数；`max_retries` 为整数 0–2；`max_chars` 为整数 1–100000。重试只作用于标记为可重试的搜索异常。`execution_time` 统计整个调用实际耗时；网络超时设置不是整个任务的严格截止时间，DNS、多个候选和重试都会影响总耗时。
 
 CLI 成功或部分成功退出码为 0，无结果和业务错误为 1，命令行语法错误通常为 2。`--demo` 与正文读取模式不能同时使用。
+
+## 研究响应 v1.2（Day 5）
+
+```python
+from agent2 import ResearchAgent, research
+
+result = ResearchAgent().run(task)
+result = research(task)
+```
+
+请求 Schema 为 `schemas/research_request.schema.json`。`query` 此时表示用户的研究问题或目标，模型会据此生成 `generated_query`；`context` 作为上下文数据交给模型。其余输入限制不变，但 `top_k` 仅接受整数 1–5。直接调用 `ResearchAgent` 不接受 `type`；委派入口会移除合法的 `type` 再调用研究流程。
+
+| 顶层字段 | 含义 |
+|---|---|
+| `schema_version` | 固定为 `"1.2"` |
+| `task_id`、`query` | 原任务标识和研究问题 |
+| `generated_query` | 模型生成的实际搜索词，最多 500 字符 |
+| `evidence_summary` | `[{statement, citations}]`，每条结论引用来源 ID |
+| `sources` | 已抓取、清洗并筛选的页面，编号为 `S1`、`S2` 等 |
+| `errors` | 安全的错误码和说明列表 |
+| `status` | `success`、`partial_success`、`no_results` 或 `error` |
+| `execution_time` | 此次完整研究调用耗时，单位为秒 |
+| `metadata` | 模型调用及证据处理信息 |
+
+每个 source 包含 `source_id`、`title`、`url`、`final_url`、`text`、`truncated`、`relevance_score`。URL 和来源 ID 由代码从检索结果产生，不让模型自行填写。最多 5 个来源，正文每页最多 4000 字符；未成功抓取的页面不会作为正文证据，搜索引擎摘要不会冒充正文。
+
+`evidence_summary` 成功时包含 1–8 条结论。每条 `statement` 非空且最多 1500 字符，`citations` 为 1–5 个不重复的现有来源 ID。无引用、未知 ID、错误 JSON 或额外输出字段会返回 `INVALID_SUMMARY_OUTPUT`。这些检查验证引用结构，不能保证结论与原文完全一致，也不能替代事实核查。
+
+`metadata` 字段为：
+
+| 字段 | 含义 |
+|---|---|
+| `model` | 模型适配器名称 |
+| `model_calls` | 调用 `complete` 的次数，最多 2 次，失败尝试也计数 |
+| `is_mock` | 模型是否明确标记为离线示例/测试模型 |
+| `requested_top_k` | 请求的来源数；输入无效时可能为 `null` |
+| `sources_used` | 已接收的可用来源数量，不表示每个来源都被最终结论引用 |
+| `retrieval_status` | 检索阶段状态，未进入检索时为 `not_started` |
+| `content_is_untrusted` | 固定为 `true` |
+
+一次研究最多执行两次模型 completion：第一次生成查询，第二次综合证据。没有可用页面时不调用总结模型。默认 `CamelResearchModel` 使用独立会话、无工具、30 秒 completion 超时；可设置为 `(0,60]` 秒。自建默认 backend 的底层重试关闭，外部注入 backend 的连接配置由调用者负责。模型响应最多接受 16000 字符。页面抓取仍有自己的网络操作超时，因此这不构成完整研究任务的严格截止时间。
+
+成功状态的含义：`success` 表示生成了带合法引用的摘要且无处理错误；`partial_success` 表示有合法摘要但部分检索失败；`no_results` 表示搜索无结果且没有其他错误；`error` 表示输入、模型、检索或总结失败。总结失败时可能仍保留已取得的 `sources`，但不能将其当作成功摘要。
+
+新增错误包括 `MODEL_CONFIG_ERROR`、`MODEL_INPUT_ERROR`、`MODEL_RESPONSE_ERROR`、`MODEL_TIMEOUT`、`MODEL_ERROR`、`INVALID_QUERY_OUTPUT`、`INVALID_SUMMARY_OUTPUT`、`MOCK_EVIDENCE_REJECTED`、`INVALID_SOURCE`、`NO_READABLE_SOURCES` 和 `RETRIEVAL_ERROR`。完整响应约定见 `schemas/research_response.schema.json`。
+
+## Agent1 委派与 CAMEL（Day 6）
+
+`dispatch_search_task(task, searcher)` 或 `searcher.run(task)` 接受上述研究字段及可选 `type`。允许 `web_search`、`search`、`research`、`find`，默认是 `web_search`；这四种类型都委派给完整 v1.2 研究流程，不是 v1.0 的低层关键词工具。其他类型返回 `UNSUPPORTED_TASK`，不调用模型或网络。
+
+`SearcherAgent.execute_task(task)` 接受不含 `type` 的研究请求。runtime 配置或 policy 任一禁止联网时返回 `NETWORK_DISABLED`。每次执行记录一个 episode，以实际结果和引用判断成功/失败；不因模型写出流畅文字就记为成功。
+
+`step` / `astep` 返回 CAMEL `ChatAgentResponse`；消息中的 `TaskResult.content` 是 v1.2 JSON，`failed` 由实际证据状态产生。`msg.parsed` 与 JSON 文本中的失败标记保持一致。`clone` 重建工具并保留同一 searcher runtime，其他 Agent 的 runtime/记忆不共用。
+
+原 `SearchTools.web_search(query, k=5)` 仍返回列表，`fetch_page(url, max_chars=4000)` 仍返回字符串。后者成功为正文，失败为含 `error` 的 JSON 字符串；需要完整状态和来源信息时应使用研究入口，不应通过字符串内容猜测研究成功与否。
