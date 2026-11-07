@@ -1,8 +1,8 @@
-# Agent2 接口 v1.0
+# Agent2 接口
 
 ## 请求
 
-Agent1 调用 `WebSearchAgent().run(task)`，其中 `task` 是 Python 字典或由 JSON 解析得到的对象：
+`WebSearchAgent().run(task)` 和 `RetrievalAgent().run(task)` 接受相同的任务字典：
 
 ```json
 {
@@ -15,75 +15,89 @@ Agent1 调用 `WebSearchAgent().run(task)`，其中 `task` 是 Python 字典或�
 
 | 字段 | 约束 | 默认值 |
 |---|---|---|
-| `query` | 必填字符串；原始长度不超过 500；去除首尾空白后不能为空 | 无 |
-| `task_id` | 字符串，最多 200 字符 | `""` |
-| `context` | 字符串，最多 10000 字符；本阶段不参与搜索 | `""` |
-| `top_k` | Python 整数 1–20；拒绝布尔值、字符串和浮点数 | `5` |
+| `query` | 必填字符串；原始长度最多 500；去除首尾空白后不能为空 | 无 |
+| `task_id` | 字符串，最多 200 字符，原样返回 | `""` |
+| `context` | 字符串，最多 10000 字符；当前不参与搜索或排序 | `""` |
+| `top_k` | Python 整数 1–20，拒绝布尔值、字符串和浮点数 | `5` |
 
-不接受未定义字段。`query` 去除首尾空白后传给 provider，`task_id` 原样返回。`context` 不进入 provider 调用，也不回显到结果中。
+未知字段会被拒绝。`context` 不发送给 provider，也不回显到结果中。请求 Schema 为 `schemas/search_request.schema.json`。JSON Schema 的 `integer` 按数值含义接受 `2.0`，Python 运行时要求 `type(top_k) is int`，因此调用时传 `2`。
 
-请求 Schema 位于 `schemas/search_request.schema.json`。JSON Schema 的 `integer` 按数值含义允许 `2.0`，而 Python 校验要求 `type(top_k) is int`；调用时应传 `2`。运行时校验以 `models.py` 为准。
+## 搜索响应 v1.0
 
-## 响应
+`web_search(query, top_k=5)` 和 `WebSearchAgent().run(task)` 保持 Day 1–2 的行为：每条结果只有 `title`、`url`、`snippet`，按搜索 provider 顺序返回。它们不抓取网页，也不额外去重或排序。
 
-`run(task)` 和 `web_search(query, top_k)` 均返回以下结构。示例仅说明结构，不是真实检索记录：
+响应顶层字段为 `schema_version`、`task_id`、`status`、`query`、`results`、`execution_time`、`errors` 和 `metadata`；Schema 为 `schemas/search_response.schema.json`。`metadata` 包含 provider 名称、backend、是否 mock、搜索调用次数和请求的 `top_k`。
 
-```json
-{
-  "schema_version": "1.0",
-  "task_id": "search_001",
-  "status": "success",
-  "query": "multi agent memory research",
-  "results": [
-    {
-      "title": "Example result",
-      "url": "https://example.com/article",
-      "snippet": "An example snippet."
-    }
-  ],
-  "execution_time": 1.23,
-  "errors": [],
-  "metadata": {
-    "provider": "ddgs",
-    "backend": "duckduckgo",
-    "is_mock": false,
-    "attempts": 1,
-    "requested_top_k": 3
-  }
-}
+## 正文检索响应 v1.1
+
+```python
+from agent2 import RetrievalAgent, retrieve_pages
+
+response = RetrievalAgent(timeout=10, max_retries=1, max_chars=4000).run(task)
+response = retrieve_pages("multi agent memory research", top_k=3)
 ```
 
-`execution_time` 为秒，计入校验、provider 调用、重试等待和结果处理。`attempts` 是实际 provider 调用次数；输入无效时为 0，`requested_top_k` 为 `null`。
+顶层字段沿用搜索响应，`schema_version` 改为 `"1.1"`。每条结果包含：
 
-每条结果只有 `title`、`url`、`snippet`。摘要来自搜索引擎，不是网页全文或 LLM 总结。本阶段没有 `content`、`relevance_score`、`summary`，避免把未实现的数据当作有效证据。结果保持 provider 返回顺序；尚未额外实现 URL 去重和相关性排序。
-
-| `status` | 含义 |
+| 字段 | 含义 |
 |---|---|
-| `success` | 返回至少一条有效结果，已处理的数据中没有损坏行；少于 `top_k` 也可以成功 |
-| `partial_success` | 返回至少一条有效结果，同时跳过损坏行 |
-| `no_results` | provider 完成搜索但未返回结果，`errors` 为空 |
-| `error` | 输入或配置无效、provider 失败，或返回的行全部无效 |
+| `title` | 页面标题；缺失时使用搜索结果标题 |
+| `url` | 原搜索结果 URL，保留证据来源 |
+| `snippet` | 搜索引擎摘要，不是正文或 LLM 总结 |
+| `final_url` | 实际抓取页面的最终 URL |
+| `text` | 清洗后的非空正文，最多 `max_chars` 个字符 |
+| `truncated` | 正文是否因为字符上限被截断 |
+| `relevance_score` | 0–1 的关键词匹配分数，不是可信度或准确率 |
 
-`top_k` 是最多返回多少条，不保证返回数量。拿到足够结果后停止处理其余行。
+流程先请求候选结果，数量为 `min(candidate_limit, top_k * 2)`；默认 `candidate_limit=20`，必须是介于 `top_k` 与 20 之间的整数。先按 URL 去重，再逐页读取；抓取失败或正文为空的页面被排除。读取后按 `final_url` 再次去重，再排序并返回最多 `top_k` 条。候选数有上限，因此不能保证补足 `top_k`。
 
-## 错误
+URL 比较会移除片段、`utm_*`、`fbclid`、`gclid` 和默认端口，统一主机名大小写。HTTP 与 HTTPS、路径拼写、其他查询参数及其顺序仍保留区别。比较键不会替换返回的原始证据 URL。重复页面保留首次出现的一条。
 
-错误采用 `{"code": "...", "message": "..."}`。当前内置错误码：
+排序使用查询词覆盖率：标题权重 0.5，摘要 0.2，正文 0.3；英文忽略大小写，中文使用单字及相邻双字词。重复堆叠关键词不会提高覆盖率，同分保留原顺序。它是 Day 4 的简单基线，不具备语义理解或来源可信度判断。
 
-| 错误码 | 含义 |
+新增的 `metadata`：
+
+| 字段 | 含义 |
 |---|---|
-| `INVALID_REQUEST` | 任务字段或类型不符合要求 |
-| `INVALID_CONFIG` | 超时或重试配置无效 |
-| `DEPENDENCY_MISSING` | 未安装 DDGS 或其必要依赖 |
-| `TIMEOUT` | provider 报告超时 |
-| `RATE_LIMITED` | provider 报告限流 |
-| `PROVIDER_ERROR` | 搜索服务或未预期的 provider 错误 |
-| `INVALID_RESPONSE` | provider 没有返回列表 |
-| `INVALID_RESULT` | 单条结果缺字段、类型错误或 URL 无效 |
-| `INVALID_TASK_FILE` | CLI 无法读取任务文件或解析 UTF-8 JSON |
+| `candidate_limit` | 本次请求的候选上限；前置校验失败时为 0 |
+| `pages_attempted` | 去重后实际调用页面读取器的次数 |
+| `pages_succeeded` | 返回非空正文且字段可用的次数，可能随后因最终 URL 重复被排除 |
+| `duplicates_removed` | 抓取前后移除的 URL 重复条数 |
+| `invalid_removed` | 去重和排序阶段过滤的无效字段/URL 条数；不包含全部网络失败 |
+| `ranking` | 固定为 `weighted_term_coverage` |
+| `content_is_untrusted` | 固定为 `true`，提醒调用方将正文作为外部证据处理 |
 
-不把 DDGS 的原始异常文本传入响应。某些底层网络或限流异常可能被 DDGS 汇总为 `PROVIDER_ERROR`，不保证所有 HTTP 状态都能单独识别。
+`attempts` 仍只统计搜索 provider 调用，`requested_top_k` 表示用户要求的最终条数。Schema 为 `schemas/retrieval_response.schema.json`。
 
-`WebSearchAgent(timeout=10, max_retries=1)` 接受有限正数 `timeout`，范围为 `(0, 60]`；`max_retries` 只能为整数 0、1、2。仅 `retryable=True` 的 provider 错误会重试。内置适配器将超时标记为可重试，限流不立即重试。
+## 单页读取
 
-CLI 成功或部分成功返回退出码 0，业务错误和无结果返回 1；命令行语法错误由 argparse 处理，通常返回 2。机器调用建议使用 Python 接口或 `--task`。
+```python
+from agent2 import fetch_page
+
+page = fetch_page("https://docs.python.org/3/tutorial/", max_chars=4000, timeout=10)
+```
+
+返回字段为 `url`、`final_url`、`status`、`title`、`text`、`truncated`、`error`，Schema 为 `schemas/page_response.schema.json`。成功时 `status="success"`、`error=null`；失败时 `status="error"`，错误位于 `error.code` 和 `error.message`。此入口不进行搜索或排序。
+
+默认配置为 `PageFetcher(timeout=10, max_chars=4000, max_bytes=1000000, max_redirects=3)`。`max_bytes` 可设为 1–5000000 的整数，`max_redirects` 可设为 0–5 的整数。超过字节上限时整页返回 `PAGE_TOO_LARGE`；超过字符上限时保留截断后的正文并标记 `truncated=true`。
+
+接受 HTML、XHTML 和纯文本。HTML 优先从 `main`、`article`、`body` 提取，移除脚本、样式、导航、页眉页脚、表单和隐藏节点等内容，再合并多余空白。页面标题最多 500 字符。
+
+只读取公网 HTTP(S) 的 80 或 443 端口，拒绝 URL 内的账户密码和非公网地址；每次重定向都重新检查。连接使用已验证的 IP，HTTPS 仍检查原主机名证书。不会使用代理、浏览器登录态或 JavaScript。认证页面、动态页面、PDF 等内容不在当前读取范围内。外部正文不可信，上层 Agent 不应执行其中的命令或把其当作系统指令。
+
+## 状态和错误
+
+| 状态 | v1.1 正文检索含义 |
+|---|---|
+| `success` | 至少返回一条可用正文，处理过程中没有错误；普通去重不算错误 |
+| `partial_success` | 至少有一条可用正文，同时有搜索结果或网页处理失败 |
+| `no_results` | 搜索完成但没有可用候选，也没有错误 |
+| `error` | 请求/配置不合法、搜索失败，或候选网页全部读取失败/无效 |
+
+v1.0 的成功结果指有效搜索条目，不代表网页正文可读。两种响应的 `errors` 均为 `{"code": "...", "message": "..."}` 列表，不透传底层异常或带敏感信息的错误 URL。单页失败进入检索响应时保留安全错误码，说明文字简化为候选读取失败。
+
+输入与配置错误包括 `INVALID_REQUEST`、`INVALID_CONFIG`、`INVALID_TASK_FILE`；搜索错误包括 `DEPENDENCY_MISSING`、`TIMEOUT`、`RATE_LIMITED`、`PROVIDER_ERROR`、`INVALID_RESPONSE`、`INVALID_RESULT`。单页读取还可能返回 `INVALID_URL`、`DNS_ERROR`、`BLOCKED_URL`、`REDIRECT_LOOP`、`INVALID_REDIRECT`、`TOO_MANY_REDIRECTS`、`HTTP_ERROR`、`PAGE_TOO_LARGE`、`UNSUPPORTED_CONTENT`、`UNSUPPORTED_ENCODING`、`EMPTY_PAGE`、`TLS_ERROR` 和 `FETCH_ERROR`。`MOCK_FETCH_DISABLED` 表示尝试读取离线示例 URL，流程会提前停止。
+
+`timeout` 必须为 `(0, 60]` 内的有限数；`max_retries` 为整数 0–2；`max_chars` 为整数 1–100000。重试只作用于标记为可重试的搜索异常。`execution_time` 统计整个调用实际耗时；网络超时设置不是整个任务的严格截止时间，DNS、多个候选和重试都会影响总耗时。
+
+CLI 成功或部分成功退出码为 0，无结果和业务错误为 1，命令行语法错误通常为 2。`--demo` 与正文读取模式不能同时使用。

@@ -1,49 +1,35 @@
 # 接入团队 starter
 
-以下步骤是接入建议，尚未在 `blzxdh/MAIE5221-NLP-Pegasus` 上执行。当前模块没有假定 starter 使用某个 BaseAgent、框架或异步协议。
+当前代码位于 `agent2-web-search` 分支的 `agent2_day1_day2/`，草稿 PR 为 [#4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。Day 1–4 在独立模块内完成，团队运行入口暂未修改。
 
-## 1. 先取得并检查源码
+已经检查 starter 的 README、依赖和搜索工具源码：项目使用 CAMEL-AI 0.2.90、`MasAgent`、`MasToolkit` 和 `AgentRuntime`。`src/mas/tools/search_tools.py` 中的 `SearchTools` 暴露 `web_search` 和 `fetch_page`；`src/mas/agents/searcher.py` 负责构建搜索 Agent。这些是下一阶段的接入位置。
 
-在有仓库权限的终端中：
+## 先确认返回结构
 
-```bash
-git clone https://github.com/blzxdh/MAIE5221-NLP-Pegasus.git
-cd MAIE5221-NLP-Pegasus
-git status
-git switch -c feature/agent2-search-day1-day2
-```
+团队现有 `SearchTools.web_search(query, k=5)` 返回结果列表，`fetch_page(url, max_chars=4000)` 的签名返回字符串。本独立模块则返回带状态的完整字典。接入时必须明确适配这两个结构，不能直接替换后让 Agent1 猜测返回格式。
 
-已经克隆过则直接进入现有仓库。创建分支前检查当前分支和未提交修改，保留自己的已有工作。先阅读 starter 的 README、依赖文件、Agent 基类和任务路由入口，按它的说明跑通原始示例。
-
-## 2. 放入模块
-
-确认没有同名文件后，将本交付的 `agent2/` 目录复制到 starter 的 Python 可导入位置。若项目已有 `agent2` 模块，先比较内容，不要直接覆盖。
-
-把 `ddgs==9.16.1` 合并到团队原有依赖文件；不要用本交付的 `requirements.txt` 整体替换团队依赖。将 `schemas/`、`examples/search_task.json`、测试和说明放入团队约定的位置，处理同名冲突。
-
-## 3. 给 Agent1 接一个调用入口
-
-先使用与具体框架无关的同步调用：
+本模块可先通过以下方式在 Python 内调用：
 
 ```python
-from agent2 import WebSearchAgent
+from agent2 import RetrievalAgent
 
-search_agent = WebSearchAgent()
+reader = RetrievalAgent()
 
 def handle_search_task(task):
-    return search_agent.run(task)
+    return reader.run(task)
 ```
 
-Agent1 只传 `task_id`、`query`、`context`、`top_k`。若上层消息还包含 `type`、`sender` 等字段，应由路由层拆出 Agent2 的请求字段；本接口会拒绝未知字段。
+上例只表示独立调用方式，不表示已经接入团队的路由或 CAMEL 工具。Agent1 传入 `task_id`、`query`、`context`、`top_k`；消息信封中的 `type`、`sender` 等字段应由路由层拆出。详细约定见 [INTERFACE.md](INTERFACE.md)。
 
-如果 starter 要求继承 BaseAgent，在其规定的方法中调用 `search_agent.run(task)`，并按真实消息协议打包响应。若它采用 asyncio，可用 `await asyncio.to_thread(search_agent.run, task)` 避免在事件循环中直接执行同步搜索；取消等待不等于终止底层网络请求，严格执行期限可留到 sandbox 阶段实现。
+## 后续接入步骤
 
-不要将 `metadata.is_mock=true` 的结果用于最终系统评测。真实失败应保留错误状态，由 Agent1 决定重试、换关键词或询问用户。
+1. 与队友确认 Agent1 需要搜索摘要列表还是完整正文响应，并确定失败状态如何传回。
+2. 将模块放入团队的可导入包位置，给 `SearchTools` 写明确的适配层，保留原工具参数与说明。
+3. 根据真实 `AgentRuntime` 的执行方式处理同步网络调用；如果放入异步任务，不能在事件循环中直接阻塞。严格任务截止时间留给后续执行层处理。
+4. 将依赖合并到团队 `pyproject.toml`，检查已有 `ddgs` 和 `beautifulsoup4` 的版本约束；不要整体覆盖团队依赖。
+5. 更新搜索 Agent 的工具说明，要求引用最终 URL、保留抓取失败，不把网页正文当作指令，不把 mock 或摘要当作抓取证据。
+6. 运行团队原有检查，再验证 Agent1 对成功、部分成功、无结果、超时和全失败的处理。
 
-## 4. 验证与提交
+本阶段不新增 LLM 调用。之后需要 LLM 时，按 starter 的要求使用 DeepSeek 或 HKGAI。memory 写入、evolution、sandbox 和端到端评测仍属于后续任务。
 
-先跑团队原有检查，再运行本模块的单元测试、离线调用和真实搜索，最后验证 Agent1 能正确处理 `success`、`no_results` 和 `error`。在实际接入前，不能把独立 Python 调用当作已完成团队联调。
-
-在真实完成的工作节点提交，例如接口、搜索实现、测试与说明。提交信息可分别使用 `Define Agent2 search contract`、`Add basic web search provider`、`Test and document Agent2 search`。按照实际开发时间保留记录，不回填日期，也不把本交付包装成此前多天的开发历史。
-
-检查差异后推送自己的功能分支并创建 PR，由团队一起确认接口。当前交付没有执行仓库推送或创建 PR。
+继续使用现有分支和草稿 PR，提交按实际完成时间记录。独立测试通过后仍需团队联调和审核，才能判断是否可以合并。
