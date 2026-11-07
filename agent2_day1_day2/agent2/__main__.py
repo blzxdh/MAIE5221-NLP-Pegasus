@@ -9,18 +9,33 @@ from .search import WebSearchAgent
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Agent2 Day 1–2 web search")
+    parser = argparse.ArgumentParser(description="Agent2 web search and page retrieval")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--query", help="Search keywords")
     source.add_argument("--task", type=Path, help="UTF-8 request JSON file")
+    source.add_argument("--url", help="Read one public HTTP(S) page")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--task-id", default="")
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--max-retries", type=int, default=1)
     parser.add_argument("--demo", action="store_true", help="Use fixed offline examples; never real search")
+    parser.add_argument("--read-pages", action="store_true", help="Fetch, deduplicate, and rank search results")
+    parser.add_argument("--max-chars", type=int, default=4000, help="Maximum extracted characters per page")
     args = parser.parse_args()
+    if args.demo and (args.read_pages or args.url):
+        parser.error("--demo supports search only; demo URLs must not be fetched")
+    if args.url:
+        from .pages import fetch_page
+        result = fetch_page(args.url, max_chars=args.max_chars, timeout=args.timeout)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0 if result['status'] == 'success' else 1
     provider = MockProvider() if args.demo else DDGSProvider()
-    agent = WebSearchAgent(provider, args.timeout, args.max_retries)
+    if args.read_pages:
+        from .retrieval import RetrievalAgent
+        agent = RetrievalAgent(provider, timeout=args.timeout,
+                               max_retries=args.max_retries, max_chars=args.max_chars)
+    else:
+        agent = WebSearchAgent(provider, args.timeout, args.max_retries)
     if args.task is not None:
         try:
             task = json.loads(args.task.read_text(encoding="utf-8"))
