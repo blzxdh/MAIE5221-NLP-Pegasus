@@ -28,6 +28,7 @@ agents:
 
 sandbox:
   image: maie5221-mas-sandbox:latest
+  searcher_image: maie5221-agent2-sandbox:latest
   mem_limit: 1g
   cpus: 1.0
   timeout_s: 60
