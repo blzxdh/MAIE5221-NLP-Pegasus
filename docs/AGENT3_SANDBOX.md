@@ -38,7 +38,7 @@ with AgentRuntime("coder") as rt:
 - 普通执行不携带宿主机 API key 或 GitHub Token。旧配置中的 `secrets` 不会恢复凭据注入；后续已补的专用 GitHub 推送通道使用独立凭据容器，不改变普通执行器行为。
 - 命令超时会强制删除整个容器，包括其后台进程；下一次执行重建容器。工作区文件保留，临时安装在容器系统中的依赖会丢失，应预装到镜像。超时返回的 stdout 暂为空，不保证保留部分输出。
 - 使用 `with` 或 `rt.close()` 显式清理；进程正常退出另有 atexit 清理。被强制终止、Docker daemon 不可达时不能保证自动回收，删除失败会明确报错并保留引用用于重试。
-- `prefer_docker=False` 是可信本地调试开关，不是沙箱；不得用它代替真实容器验证。其他 agent 的默认执行后端本次不调整。
+- `backend="local"`（兼容 `prefer_docker=False`）是可信本地调试开关，不是沙箱；不得用它代替真实容器验证。所有需要执行环境的 agent 现在均默认使用 Docker。
 - 不直接开放连接容器的 CAMEL TerminalToolkit，避免工具绕过本执行器的审批 / 超时路径。
 
 ## 复用来源与边界
