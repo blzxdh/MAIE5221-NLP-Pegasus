@@ -4,7 +4,7 @@
 
 Day 5–6 增加模型查询、证据总结和 Agent1/CAMEL 委派。Day 7–8 增加持久检索历史、同相关性候选的经验排序、有限重试及容器检索 worker。
 
-2026-11-08，用户 Windows 本机的独立 DeepSeek 入口已完成真实联网验证：2 个来源、2 次模型调用、8 条带引用总结，返回 `success`、`is_mock=false` 且无错误。该结果对应本地 v1.3 路径；真实 Docker 和完整 Planner/Workforce 联调仍待验收。详见 [Windows / DeepSeek 验证记录](docs/WINDOWS_DEEPSEEK_VALIDATION.md)。
+2026-11-08，用户 Windows 本机的独立 DeepSeek 入口已完成真实联网验证：2 个来源、2 次模型调用、8 条带引用总结，返回 `success`、`is_mock=false` 且无错误。该结果对应本地 v1.3 路径；真实 Docker 和完整 Planner/Workforce 联调仍待验收。
 
 ## 安装
 
@@ -136,15 +136,15 @@ host 的总预算是软调度截止时间，不能强制终止系统 DNS。团�
 python -m pytest -q -rs
 ```
 
-同步 `main` 后的最新全仓离线回归：**449 passed、6 skipped，287 个 subtests 通过**，耗时 21.14 秒。验证源码以合并提交 [`599056e`](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/commit/599056eac1be48eeaf90467181942f55eff4f6ab) 为依据，包含最新公共 memory 源码及测试；公共 memory 与 Agent2 的兼容回归通过。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。该结果来自开发执行环境；最终补丁后的 Windows 全仓回归和同步 `main` 后的 Windows 联网重跑尚未取得输出。验证出处与限制见 [本轮记录](evidence/windows_deepseek_validation.json)。
+同步 `main` 后的最新全仓离线回归：**449 passed、6 skipped，287 个 subtests 通过**，耗时 21.14 秒。验证源码以合并提交 [`599056e`](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/commit/599056eac1be48eeaf90467181942f55eff4f6ab) 为依据，包含最新公共 memory 源码及测试；公共 memory 与 Agent2 的兼容回归通过。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。该结果来自开发执行环境；最终补丁后的 Windows 全仓回归和同步 `main` 后的 Windows 联网重跑尚未取得输出。
 
 合并 `main` 前，本轮修复后的离线回归为 **404 passed、6 skipped，287 个 subtests 通过**，耗时 20.89 秒，保留为历史结果。
 
-历史 Day 7–8 全仓回归为 **341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。测试同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`，覆盖历史持久化与读取、失败恢复、隔离边界及现有 CAMEL 接口。完整输出见 [历史测试日志](evidence/day7_day8_tests.txt)。[离线记忆实验](evidence/day7_day8_memory_demo.json) 的 `demonstration_passed=true`，页面、模型与耗时仍为模拟值。Day 1–8 的阶段记录保留为历史快照。
+历史 Day 7–8 全仓回归为 **341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。测试同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`，覆盖历史持久化与读取、失败恢复、隔离边界及现有 CAMEL 接口。离线记忆实验的 `demonstration_passed=true`，页面、模型与耗时仍为模拟值。
 
-上述 Day 7–8 历史记录生成时，执行环境没有 Docker CLI/socket 或 DeepSeek/HKGAI 密钥，因此当轮没有完成真实容器与模型验证。此前页面读取的 DNS 问题见 [Day 3–4 联网尝试](evidence/day3_day4_live_attempt.json)。本轮用户本机的独立 DeepSeek 成功记录补充了本地联网验证；离线和 mock 容器测试仍不能证明真实容器运行或模型质量。
+上述 Day 7–8 历史记录生成时，执行环境没有 Docker CLI/socket 或 DeepSeek/HKGAI 密钥，因此当轮没有完成真实容器与模型验证。本轮用户本机的独立 DeepSeek 成功记录补充了本地联网验证；离线和 mock 容器测试仍不能证明真实容器运行或模型质量。
 
-阶段实现记录见 [Day 7–8 说明](docs/DAY7_DAY8_STATUS.md)。Day 7、Day 8 是原计划的阶段名称，实现日期为 2026-11-08。
+Day 7、Day 8 是原计划的阶段名称，实现日期为 2026-11-08。
 
 ## 本地 DeepSeek 搜索与总结
 

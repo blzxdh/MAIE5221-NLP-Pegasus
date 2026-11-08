@@ -64,7 +64,7 @@ python scripts/evaluate_searcher_memory.py
 python -m pytest -q -rs
 ```
 
-Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。完整记录见 [测试日志](../agent2_day1_day2/evidence/day7_day8_tests.txt)。[离线记忆实验](../agent2_day1_day2/evidence/day7_day8_memory_demo.json) 的 `demonstration_passed=true`，仅证明模拟条件下历史读取与顺序变化按预期工作。
+Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。离线记忆实验的 `demonstration_passed=true`，仅证明模拟条件下历史读取与顺序变化按预期工作。
 
 当前环境没有 Docker CLI/socket，也未配置真实模型凭证。离线固定响应测试不能证明真实容器、模型质量或完整 Planner/Workforce 联网任务已通过。历史页面读取还存在 DNS 限制。草稿 PR 在完成这些实测前保持草稿。
 
@@ -73,4 +73,3 @@ Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，
 - [独立模块使用说明](../agent2_day1_day2/README.md)
 - [请求与响应约定](../agent2_day1_day2/docs/INTERFACE.md)
 - [Agent1/CAMEL 接入](../agent2_day1_day2/docs/INTEGRATION.md)
-- [Day 7–8 状态](../agent2_day1_day2/docs/DAY7_DAY8_STATUS.md)
