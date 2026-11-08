@@ -1,0 +1,30 @@
+test_demo_outputs_json (test_search.CommandLineTests.test_demo_outputs_json) ... ok
+test_invalid_request_returns_nonzero (test_search.CommandLineTests.test_invalid_request_returns_nonzero) ... ok
+test_exact_no_results_exception_becomes_empty_list (test_search.DDGSAdapterTests.test_exact_no_results_exception_becomes_empty_list) ... ok
+test_maps_ddgs_exceptions_without_leaking_provider_details (test_search.DDGSAdapterTests.test_maps_ddgs_exceptions_without_leaking_provider_details) ... ok
+test_missing_dependency_has_an_actionable_safe_error (test_search.DDGSAdapterTests.test_missing_dependency_has_an_actionable_safe_error) ... ok
+test_other_no_results_messages_are_not_silently_treated_as_empty (test_search.DDGSAdapterTests.test_other_no_results_messages_are_not_silently_treated_as_empty) ... ok
+test_passes_query_limits_backend_safesearch_and_timeout (test_search.DDGSAdapterTests.test_passes_query_limits_backend_safesearch_and_timeout) ... ok
+test_unexpected_ddgs_error_is_safely_handled_by_agent (test_search.DDGSAdapterTests.test_unexpected_ddgs_error_is_safely_handled_by_agent) ... ok
+test_accepts_normalized_fields_and_preserves_chinese_text (test_search.SearchContractTests.test_accepts_normalized_fields_and_preserves_chinese_text) ... ok
+test_bad_result_does_not_discard_good_results (test_search.SearchContractTests.test_bad_result_does_not_discard_good_results) ... ok
+test_default_top_k_and_public_function (test_search.SearchContractTests.test_default_top_k_and_public_function) ... ok
+test_demo_is_explicitly_marked_as_mock (test_search.SearchContractTests.test_demo_is_explicitly_marked_as_mock) ... ok
+test_empty_results_are_distinct_from_failure (test_search.SearchContractTests.test_empty_results_are_distinct_from_failure) ... ok
+test_invalid_config_does_not_call_provider (test_search.SearchContractTests.test_invalid_config_does_not_call_provider) ... ok
+test_invalid_requests_do_not_call_the_provider (test_search.SearchContractTests.test_invalid_requests_do_not_call_the_provider) ... ok
+test_invalid_urls_are_filtered (test_search.SearchContractTests.test_invalid_urls_are_filtered) ... ok
+test_maps_provider_fields_limits_results_and_keeps_task_identity (test_search.SearchContractTests.test_maps_provider_fields_limits_results_and_keeps_task_identity) ... ok
+test_non_list_provider_response_is_invalid (test_search.SearchContractTests.test_non_list_provider_response_is_invalid) ... ok
+test_non_retryable_failure_is_not_retried (test_search.SearchContractTests.test_non_retryable_failure_is_not_retried) ... ok
+test_only_bad_results_produce_error (test_search.SearchContractTests.test_only_bad_results_produce_error) ... ok
+test_request_limits_are_inclusive (test_search.SearchContractTests.test_request_limits_are_inclusive) ... ok
+test_retry_limit_and_failure_do_not_fall_back_to_demo_data (test_search.SearchContractTests.test_retry_limit_and_failure_do_not_fall_back_to_demo_data) ... ok
+test_retryable_failure_can_recover (test_search.SearchContractTests.test_retryable_failure_can_recover) ... ok
+test_unexpected_provider_error_is_structured (test_search.SearchContractTests.test_unexpected_provider_error_is_structured) ... ok
+test_zero_retries_means_one_attempt (test_search.SearchContractTests.test_zero_retries_means_one_attempt) ... ok
+
+----------------------------------------------------------------------
+Ran 25 tests in 1.146s
+
+OK

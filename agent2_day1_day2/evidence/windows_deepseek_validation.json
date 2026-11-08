@@ -1,0 +1,100 @@
+{
+  "record_date": "2026-11-08",
+  "scope": "Windows fixes and explicit local DeepSeek Agent2 path",
+  "offline_regression": {
+    "evidence_source": "Assistant execution environment pytest output",
+    "command": "python -m pytest -q -rs",
+    "passed": 449,
+    "skipped": 6,
+    "subtests_passed": 287,
+    "duration_seconds": 21.14,
+    "skip_reason": "Real Docker opt-in tests were not enabled.",
+    "real_docker_validation": false,
+    "stage": "After syncing main and resolving the Agent2 runtime image conflict",
+    "source_merge_commit": "599056eac1be48eeaf90467181942f55eff4f6ab",
+    "source_basis": "Merged branch source snapshot including the current shared source files and tests",
+    "shared_memory_compatibility_regression": "passed"
+  },
+  "earlier_windows_regression": {
+    "evidence_source": "User-reported PowerShell output",
+    "stage": "After the UTF-8 patch, before the later DeepSeek and event-loop patches",
+    "command": ".\\.venv\\Scripts\\python.exe -m pytest -q -rs agent2_day1_day2/tests",
+    "passed": 164,
+    "skipped": 4,
+    "subtests_passed": 199,
+    "duration_seconds": 4.91,
+    "skip_reason": "Three POSIX symlink/descriptor checks and one POSIX inode check.",
+    "final_patch_windows_regression": false
+  },
+  "final_windows_live_run": {
+    "evidence_source": "User-reported PowerShell output after applying the event-loop patch",
+    "independently_rerun_by_assistant": false,
+    "entry_point": "scripts/run_agent2_deepseek.py",
+    "response_profile": "v1.3 local DeepSeek",
+    "query": "What is retrieval-augmented generation (RAG)?",
+    "requested_top_k": 2,
+    "status": "success",
+    "sources_used": 2,
+    "model_calls": 2,
+    "is_mock": false,
+    "summary_statements": 8,
+    "summary_citation_ids": [
+      [
+        "S1"
+      ],
+      [
+        "S1"
+      ],
+      [
+        "S2"
+      ],
+      [
+        "S1"
+      ],
+      [
+        "S1"
+      ],
+      [
+        "S2"
+      ],
+      [
+        "S2"
+      ],
+      [
+        "S1"
+      ]
+    ],
+    "errors": [],
+    "reported_sources": [
+      {
+        "source_id": "S1",
+        "url": "https://learn.microsoft.com/lb-lu/azure/databricks/generative-ai/tutorials/ai-cookbook/rag-overview#1"
+      },
+      {
+        "source_id": "S2",
+        "url": "https://learn.microsoft.com/ja-jp/training/modules/retrieval-augmented-generation-azure-databricks/2-workflow?ns-enrollment-type=learningpath&ns-enrollment-id=learn.wwl.implement-generative-ai-engineering-azure-databricks#1"
+      }
+    ],
+    "source_url_semantics": "Provider-reported URLs; final redirect destinations were not verified.",
+    "stage": "After the event-loop patch, before the later main synchronization"
+  },
+  "not_verified": [
+    "Windows full regression after the final patches",
+    "Windows live rerun after the main synchronization",
+    "Real team Docker worker execution",
+    "Complete Planner/Workforce live integration",
+    "Independent factual support for every summary statement",
+    "General retrieval quality or success rate across a task set"
+  ],
+  "previous_offline_regression": {
+    "evidence_source": "Assistant execution environment pytest output",
+    "command": "python -m pytest -q -rs",
+    "passed": 404,
+    "skipped": 6,
+    "subtests_passed": 287,
+    "duration_seconds": 20.89,
+    "skip_reason": "Real Docker opt-in tests were not enabled.",
+    "real_docker_validation": false,
+    "stage": "After the Windows and DeepSeek fixes, before merging main"
+  }
+}

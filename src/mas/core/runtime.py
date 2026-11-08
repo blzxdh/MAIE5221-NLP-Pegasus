@@ -46,7 +46,8 @@ class AgentRuntime:
             raise RuntimeError(f"{self.agent_id} 不需要执行环境（needs_sandbox=false）")
         if self._executor is None:
             self._executor = make_executor(self.workspace, self.policy, backend=self.backend,
-                                           image=self.settings.sandbox.get("image", "maie5221-mas-sandbox:latest"))
+                                           image=self.settings.sandbox.get(f"{self.agent_id}_image",
+                                               self.settings.sandbox.get("image", "maie5221-mas-sandbox:latest")))
         return self._executor
 
     def __repr__(self) -> str:

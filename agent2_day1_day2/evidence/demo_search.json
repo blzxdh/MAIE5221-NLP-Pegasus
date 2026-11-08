@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "task_id": "search_001",
+  "status": "success",
+  "query": "multi agent memory research",
+  "results": [
+    {
+      "title": "DEMO ONLY: Agent memory example",
+      "url": "https://example.com/agent-memory",
+      "snippet": "Fixed offline fixture. This is not a retrieved article or a real search result."
+    },
+    {
+      "title": "DEMO ONLY: Multi-agent collaboration example",
+      "url": "https://example.com/multi-agent",
+      "snippet": "Used only to check the Agent1-to-Agent2 JSON interface."
+    }
+  ],
+  "execution_time": 9.735500009355746e-05,
+  "errors": [],
+  "metadata": {
+    "provider": "mock",
+    "backend": "fixture",
+    "is_mock": true,
+    "attempts": 1,
+    "requested_top_k": 3
+  }
+}

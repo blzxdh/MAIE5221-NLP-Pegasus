@@ -1,0 +1,7 @@
+{
+  "type": "research",
+  "task_id": "planner-search-01",
+  "query": "What are common approaches to persistent memory for LLM agents?",
+  "context": "Compare approaches for the MAIE5221 course project. Keep the evidence and its limitations clear.",
+  "top_k": 3
+}

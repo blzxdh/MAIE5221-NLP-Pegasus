@@ -1,0 +1,2 @@
+ddgs==9.16.1
+beautifulsoup4>=4.12,<5
