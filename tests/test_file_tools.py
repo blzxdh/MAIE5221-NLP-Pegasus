@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from mas.core import AgentRuntime
+from mas.tools.file_tools import BACKUP_DIR, DEFAULT_READ_CHARS, MAX_DOC_BYTES, DocFileTools
+
+
+@pytest.fixture
+def tools(tmp_path):
+    with AgentRuntime("filer", data_root=tmp_path) as rt:
+        yield rt, DocFileTools(rt)
+
+
+def test_write_read_and_list(tools):
+    rt, t = tools
+    assert t.write_file("notes/a.md", "# 标题").startswith("已创建")
+    assert t.read_file("notes/a.md") == "# 标题"
+    assert (rt.workspace.root / "notes" / "a.md").is_file()
+    assert t.list_files(".") == ["notes/"]
+    assert t.list_files("notes") == ["notes/a.md"]
+
+
+def test_suffix_whitelist(tools):
+    _, t = tools
+    assert t.write_file("a.pdf", "x").startswith("ERROR:")
+    assert t.read_file("a.docx").startswith("ERROR:")
+    assert t.delete_file("a.exe").startswith("ERROR:")
+
+
+def test_path_escape_blocked(tools):
+    _, t = tools
+    assert t.write_file("../evil.md", "x").startswith("ERROR:")
+    assert t.read_file("C:/Windows/win.ini").startswith("ERROR:")
+    assert t.list_files("..")[0].startswith("ERROR:")
+
+
+def test_content_size_limit(tools):
+    _, t = tools
+    assert t.write_file("big.md", "x" * (MAX_DOC_BYTES + 1)).startswith("ERROR:")
+    assert t.write_file("ok.md", "x" * MAX_DOC_BYTES).startswith("已创建")
+
+
+def test_overwrite_backs_up_previous_version(tools):
+    _, t = tools
+    t.write_file("notes/a.md", "v1")
+    assert "备份" in t.write_file("notes/a.md", "v2")
+    assert t.read_file("notes/a.md") == "v2"
+    assert t.read_file(f"{BACKUP_DIR}/notes/a.md") == "v1"
+
+
+def test_backup_is_hidden_from_listing(tools):
+    _, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    assert t.list_files(".") == ["a.md"]
+
+
+def test_edit_replaces_unique_text_and_backs_up(tools):
+    _, t = tools
+    t.write_file("a.md", "hello world")
+    assert t.edit_file("a.md", "world", "python").startswith("已修改")
+    assert t.read_file("a.md") == "hello python"
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "hello world"
+
+
+def test_edit_requires_unique_match(tools):
+    _, t = tools
+    t.write_file("a.md", "x x")
+    assert "2 次" in t.edit_file("a.md", "x", "y")
+    assert "找不到" in t.edit_file("a.md", "z", "y")
+    assert t.edit_file("a.md", "", "y").startswith("ERROR:")
+    assert t.read_file("a.md") == "x x"
+
+
+def test_edit_missing_file(tools):
+    _, t = tools
+    assert "不存在" in t.edit_file("nope.md", "a", "b")
+
+
+def test_delete_requires_approval(tools):
+    rt, t = tools
+    t.write_file("a.md", "x")
+    assert t.delete_file("a.md").startswith("ERROR:")   # 默认 deny_all
+    assert rt.workspace.exists("a.md")
+
+    seen = []
+    rt.policy.approval_fn = lambda action: seen.append(action) or True
+    assert t.delete_file("a.md").startswith("已删除")
+    assert not rt.workspace.exists("a.md")
+    assert seen[0].kind == "file_delete" and seen[0].detail == "a.md"
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "x"
+
+
+def test_delete_missing_file(tools):
+    _, t = tools
+    assert "不存在" in t.delete_file("nope.md")
+
+
+def test_read_file_truncates_long_documents(tools):
+    _, t = tools
+    body = "y" * (DEFAULT_READ_CHARS + 500)
+    t.write_file("long.md", body)
+
+    out = t.read_file("long.md")
+    assert out.startswith("y" * DEFAULT_READ_CHARS)
+    assert "已截断" in out and str(len(body)) in out
+    assert len(out) < len(body)
+
+    small = t.read_file("long.md", max_chars=10)
+    assert small.startswith("y" * 10) and "已截断" in small
+
+    assert t.read_file("long.md", max_chars=0) == body
+
+
+def test_read_missing_file_does_not_leak_absolute_path(tools):
+    rt, t = tools
+    msg = t.read_file("nope.md")
+    assert msg == "ERROR: 文件不存在：nope.md"
+    assert str(rt.workspace.root) not in msg
+
+
+def test_backup_directory_is_read_only(tools):
+    _, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"
+
+    assert t.write_file(f"{BACKUP_DIR}/a.md", "x").startswith("ERROR:")
+    assert t.edit_file(f"{BACKUP_DIR}/a.md", "v1", "x").startswith("ERROR:")
+    assert t.delete_file(f"{BACKUP_DIR}/a.md").startswith("ERROR:")
+    # 拒绝之后备份保持原样，仍然可以读回
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"
+
+
+def test_writes_leave_no_temp_file(tools):
+    rt, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    t.edit_file("a.md", "v2", "v3")
+    assert t.read_file("a.md") == "v3"
+    assert not list(rt.workspace.root.rglob("*.tmp"))
+
+
+def test_backup_guard_cannot_be_bypassed_by_case(tools):
+    _, t = tools
+    t.write_file("a.md", "v1")
+    t.write_file("a.md", "v2")
+    if os.name == "nt":  # Windows 路径不区分大小写，.BACKUP/ 就是 .backup/
+        assert t.write_file(".BACKUP/a.md", "x").startswith("ERROR:")
+        assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"

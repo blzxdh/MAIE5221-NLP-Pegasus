@@ -6,6 +6,8 @@
 
 Agent 3 已实现代码工具、JUnit 测试验收、有界修复、Git commit / 审批 push 和结构化交接。默认 Docker，普通执行不注入凭据。独立运行、无 API 演示和后续对接方式见 [Agent 3 开发说明](docs/AGENT3.md)；执行底座见 [沙箱说明](docs/AGENT3_SANDBOX.md)。
 
+Agent 4（Filer）已实现 `.md` / `.txt` 文件工具：覆盖 / 编辑 / 删除前备份到 `.backup/`、删除需人类审批、按真实工具调用判定成败，见 [Agent 4 开发说明](docs/AGENT4.md)。
+
 - 底座：[CAMEL-AI](https://github.com/camel-ai/camel) `0.2.90`（只用它的 ChatAgent / Workforce / 部分 Toolkit）
 - 模型：**只用 DeepSeek / HKGAI**，禁止 OpenAI / Anthropic
 - 记忆：每个 agent 一个目录，全部是本地 JSON
@@ -56,6 +58,7 @@ MAS_DOCKER_TESTS=1 python -m pytest -q tests/test_docker_integration.py tests/te
 
 ```
 configs/agents.yaml        每个 agent 的角色、是否联网、可注入的密钥
+agent2_day1_day2/          Agent 2 独立检索包（schema、provider、worker 与配套测试）
 scripts/smoke_deepseek.py  DeepSeek 工具调用冒烟测试
 eval_tasks/                样例任务（JSONL）
 src/mas/
@@ -83,6 +86,7 @@ data/                      运行时生成，不入库：memory/<agent>/  worksp
 
 - [模块接口](docs/interfaces.md)
 - [公共结果验收、记忆进化与对话恢复](docs/MEMORY.md)
+- [Agent 4（Filer）](docs/AGENT4.md)
 
 公共 agent 已接入真实工具状态记录、未验证结果区分、独立反思会话、经验操作校验和原子维护，
 并支持新实例恢复对话。Planner 的最终协调/规划对象也使用公共记忆钩子。

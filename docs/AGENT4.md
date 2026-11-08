@@ -1,0 +1,120 @@
+# Agent 4（Filer）
+
+负责人：C    类别：[改CAMEL] / [自研]
+
+`FilerAgent` 继承 `MasAgent`，`step()` / `astep()` 会自动完成"检索经验 → 调用模型 → 记录 episode"，因此工具层不写记忆、不写日志文件。
+
+> Agent 2（Searcher）在 `main` 上已有独立检索实现（`agent2_day1_day2/` 包，见 [AGENT2.md](AGENT2.md)），本分支只负责 Agent 4。旧的 `searcher.py` / `search_tools.py` 实现已被 main 版本取代。
+
+## 负责范围
+
+| 文件 | 内容 |
+|---|---|
+| `src/mas/tools/file_tools.py` | `read_file` / `write_file` / `edit_file` / `delete_file` / `list_files` |
+| `src/mas/agents/filer.py` | Filer 提示词、`FilerAgent.judge_success`、`build_filer` |
+| `tests/test_file_tools.py`、`tests/test_filer_agent.py` | 离线测试 |
+| `docs/AGENT4.md` | 本文档 |
+
+## 工具接口
+
+工具不抛异常：文件工具返回字符串，失败时返回 `"ERROR: ..."`，让模型能读懂并自行决定下一步。
+
+```python
+read_file(path, max_chars=4000) -> str    # 超过 max_chars 截断并标注全文长度；max_chars=0 读全文
+write_file(path, content) -> str          # 覆盖前备份到 .backup/；临时文件 + os.replace 原子写入
+edit_file(path, old, new) -> str          # old 必须恰好出现一次；修改前备份；原子写入
+delete_file(path) -> str                  # rt.policy.check(Action(..., "file_delete", path)) 先审批
+list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列出
+```
+
+- 后缀白名单来自 `config.ALLOWED_DOC_SUFFIXES`（`.md` / `.txt`）。
+- 所有路径经 `Workspace.resolve()`，拒绝绝对路径、`../` 和符号链接逃逸。
+- 单文档上限 `MAX_DOC_BYTES = 1_000_000` 字节。
+- 读文件默认最多返回 `DEFAULT_READ_CHARS = 4000` 字符：1 MB 文档约 25 万 token，整份塞进上下文会直接挤爆窗口。截断时在末尾标注全文长度，需要全文时显式传 `max_chars=0`。
+- `.backup/` 只读：`write_file` / `edit_file` / `delete_file` 都拒绝目标位于 `.backup/` 下（`notes/../.backup/...` 也会在 `resolve()` 之后被拦住），只有 `read_file` 能读回备份。
+- 写入先落到同目录的 `.<name>.tmp` 再 `os.replace`，进程中断不会留下半截文档。
+- 错误字符串把宿主机绝对路径换成相对路径（`ERROR: 文件不存在：notes/a.md`），不把本机目录结构喂给模型。
+- 备份目录结构与被备份文件一致：`notes/a.md` → `.backup/notes/a.md`，同名文件只保留最近一次备份，可用 `read_file(".backup/notes/a.md")` 读回。
+- 删除是危险操作：没有 `approval_fn` 时 `Policy` 默认拒绝，文件保持原样。
+- `Workspace.list_dir()` 在 Windows 上返回反斜杠，`list_files` 统一转成正斜杠再交给模型。
+
+## 成败判定（不只凭模型自称）
+
+`FilerAgent.judge_success` 先取基类结论：异常、没有完整响应、任一工具返回 `ERROR:`（`ToolResult.ok is False`）都直接判失败；基类在缺少 `result_validator` 时返回 `None`（未验证），filer 再按自己的规则给结论。
+
+Filer 的失败条件：
+
+- 回答里出现 `ERROR:`；
+- 回答声称"已创建 / 已写入 / 已删除…"，但本轮没有调用 `write_file` / `edit_file` / `delete_file`；
+- 任务文本要求改动文件（写类动词 + `.md` / `.txt` / 文件等线索），但本轮没有任何写操作调用。
+
+工具证据来自 `MasAgent.tool_results()`（统一归一化 CAMEL 的 `tool_calls`，兼容 dict 与 `ToolCallingRecord`），不是回答文本。
+
+## 沙箱与隔离
+
+Filer 只读写自己的 `data/workspaces/filer/`，`configs/agents.yaml` 里保持 `needs_sandbox: true`：与其他需要执行环境的 agent 一样，CLI 会为它准备独立容器并只挂载自己的工作区；文件工具通过挂载的同一工作区读写，`Workspace.resolve()` 负责路径边界，`Policy` 负责删除审批。filer 本身不执行命令，容器主要是与团队其他 agent 一致的隔离边界。
+
+## Workforce 下的工具调用
+
+`camel` 的 `SingleAgentWorker` 会把每个子任务包装成「You must return a valid JSON object… ONLY the JSON object」。HKGAI v3 会照做，于是**完全不调用工具**，只输出内容或一句"文件已创建"。对照实验：
+
+- 同样的任务直接交给 agent（`agent.step(...)`）：工具调用正常，文件真的写入；
+- 经过 Workforce：模型直接作答，`response.info["tool_calls"]` 为空。
+
+处理方式：在 filer 的 `_before()` 里，给送入模型的消息末尾追加一条执行要求 `NUDGE`（必须调用文件工具，只输出文字不算完成）。这不改动其他成员的模块，只是约束自己 agent 收到的输入。
+
+实测（Coordinator 提示词保持原样）：加 `NUDGE` 前 s-001 为 0/3，加之后 3/3。
+
+## 与旧原型的差异
+
+旧目录 `project/agents/agent4` 是独立 ChatAgent + 自写 `JsonlLogger`。移植到模板后：
+
+| 旧写法 | 现在 |
+|---|---|
+| 自己 `build_model()` / 自己建 ChatAgent | `build_filer(rt, model)`，模型统一 `create_model()` |
+| 自写 `memory.jsonl` 日志 | 删除，`MasAgent` 自动 recall / `finish_episode` |
+| 工具返回 dict | 文件工具返回字符串（模板约定） |
+| `confirm=True` 参数 | `Policy.check()` + HITL `approval_fn` |
+| 自己写路径检查 | `Workspace.resolve()` |
+| 无备份 | 覆盖 / 编辑 / 删除前备份到 `.backup/` |
+
+## 本地验证
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m pytest tests/test_file_tools.py tests/test_filer_agent.py -q
+```
+
+测试全部离线：文件操作使用 `tmp_path` 工作区，agent 用 CAMEL `StubModel`。不需要 API key、网络或 Docker。
+
+## 端到端验证记录
+
+（2026-11-05 / 06，HKGAI `t2_hkgai-v3_fp8_1m_e7`；当时 searcher 还是本分支的旧实现，现已由 main 的独立检索包取代。）
+
+用 `eval_tasks/sample_tasks.jsonl` 的 s-001 跑 `mas run`：
+
+| # | 结果 | 现象 / 处理 |
+|---|---|---|
+| 1 | 失败 | `.env` 缺配置，模型调用 401 |
+| 2 | 成功 | searcher 调 `web_search` + 3 次 `fetch_page`；filer 调 `write_file` / `list_files` / `read_file`，`notes/py313.md` 生成（5827 字节、17 条来源） |
+| 3 | 失败 | filer 只回"文件已创建"，实际没写；当时 judge 只看文本，误记成功 → 加工具证据规则 |
+| 4 | 失败 | 两个 agent 都没调工具，被新规则判失败（不再假成功） |
+| 5 | 0/3 | 只有证据规则、没有 `NUDGE` 时，模型仍然不调工具 |
+| 6 | **3/3** | 加上 `NUDGE` 后，Coordinator 提示词不变，每轮都调用工具，`notes/py313.md` 均生成（22–33 条来源） |
+
+Windows 上跑 CLI 需要 UTF-8 模式，否则 Workforce 打印含 `⚠` 等字符时会被 GBK 编码卡死：
+
+```powershell
+$env:PYTHONUTF8=1
+.\.venv\Scripts\python.exe -X utf8 -m mas.main run "……"
+```
+
+## 已知限制
+
+- `list_files` 只列一层，不递归；`.backup/` 不出现在列表里，只能用已知路径 `read_file` 读回。
+- `read_file` 默认只返回前 4000 字符，长文档需要显式传 `max_chars=0` 才能读全文。
+- 没有创建 / 删除目录的工具（写入时自动建父目录）；名为 `x.md` 的目录无法通过 `delete_file` 删除。
+- 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
+- `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；换模型后建议重跑 s-001 复核。
+- Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。
