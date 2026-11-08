@@ -3,20 +3,21 @@ from __future__ import annotations
 
 import json
 
-from agent2 import WebSearchAgent
 from agent2.pages import PageFetcher
 from agent2.ranking import deduplicate_results
 
 from ..core.toolkit import MasToolkit
+from .search_sandbox import SandboxSearchBackend
 
 
 class SearchTools(MasToolkit):
     TOOL_METHODS = ("web_search", "fetch_page")
 
-    def __init__(self, runtime, timeout=10, *, search_agent=None, page_fetcher=None):
+    def __init__(self, runtime, timeout=10, *, search_agent=None, page_fetcher=None, backend=None):
         super().__init__(runtime, timeout=timeout)
-        self.search_agent = search_agent or WebSearchAgent(timeout=timeout)
-        self.page_fetcher = page_fetcher or PageFetcher(timeout=timeout)
+        self.backend = backend if backend is not None else SandboxSearchBackend(runtime)
+        self.search_agent = search_agent
+        self.page_fetcher = page_fetcher
 
     def _network_allowed(self):
         return self.rt.config.network and self.rt.policy.cfg.network
@@ -34,7 +35,8 @@ class SearchTools(MasToolkit):
         if not self._network_allowed():
             return [{"error": {"code": "NETWORK_DISABLED", "message": "Network access is disabled for this runtime."}}]
         try:
-            response = self.search_agent.run({"query": query, "top_k": k})
+            task = {"query": query, "top_k": k}
+            response = self.search_agent.run(task) if self.search_agent is not None else self.backend.search(task)
             results, _ = deduplicate_results(response["results"])
             if response["status"] == "error":
                 return [{"error": error} for error in response["errors"]]
@@ -63,7 +65,7 @@ class SearchTools(MasToolkit):
                                  max_bytes=reader.max_bytes, max_redirects=reader.max_redirects,
                                  transport=reader.transport, resolver=reader.resolver)
         try:
-            response = reader.fetch(url)
+            response = reader.fetch(url) if reader is not None else self.backend.fetch(url, max_chars=max_chars)
             if response["status"] == "success":
                 return response["text"][:max_chars]
             return json.dumps({"error": response["error"]}, ensure_ascii=False)
