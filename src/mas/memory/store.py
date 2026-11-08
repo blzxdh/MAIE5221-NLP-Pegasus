@@ -20,14 +20,14 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
-_locks: dict[str, threading.Lock] = {}
+_locks: dict[str, Any] = {}
 _locks_guard = threading.Lock()
 
 
-def _lock_for(path: Path) -> threading.Lock:
+def _lock_for(path: Path):
     key = str(path.resolve())
     with _locks_guard:
-        return _locks.setdefault(key, threading.Lock())
+        return _locks.setdefault(key, threading.RLock())
 
 
 class JsonlStore:
@@ -43,7 +43,7 @@ class JsonlStore:
         with self._lock, self.path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")
 
-    def read_all(self) -> list[dict[str, Any]]:
+    def read_all(self, *, strict: bool = False) -> list[dict[str, Any]]:
         if not self.path.exists():
             return []
         out: list[dict[str, Any]] = []
@@ -55,11 +55,25 @@ class JsonlStore:
                 try:
                     out.append(json.loads(line))
                 except json.JSONDecodeError:
+                    if strict:
+                        raise ValueError("JSONL 文件包含损坏的记录") from None
                     log.warning("跳过损坏的记录 %s:%d", self.path, no)
         return out
 
     def filter(self, **equals: Any) -> list[dict[str, Any]]:
         return [r for r in self.read_all() if all(r.get(k) == v for k, v in equals.items())]
+
+    def replace(self, records: list[dict[str, Any]]) -> None:
+        with self._lock:
+            fd, temporary = tempfile.mkstemp(dir=self.path.parent, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    for record in records:
+                        stream.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+                os.replace(temporary, self.path)
+            except BaseException:
+                Path(temporary).unlink(missing_ok=True)
+                raise
 
 
 class JsonDocStore:
@@ -87,3 +101,10 @@ class JsonDocStore:
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
+
+    def update(self, transform) -> Any:
+        """同一进程内所有实例按文件共享读改写锁，避免并发 clone 丢失更新。"""
+        with self._lock:
+            updated = transform(self.load())
+            self.save(updated)
+            return updated

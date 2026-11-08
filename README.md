@@ -82,3 +82,9 @@ data/                      运行时生成，不入库：memory/<agent>/  worksp
 ## 文档
 
 - [模块接口](docs/interfaces.md)
+- [公共结果验收、记忆进化与对话恢复](docs/MEMORY.md)
+
+公共 agent 已接入真实工具状态记录、未验证结果区分、独立反思会话、经验操作校验和原子维护，
+并支持新实例恢复对话。Planner 的最终协调/规划对象也使用公共记忆钩子。
+运行 `python scripts/smoke_memory.py` 可在无 API key 的情况下重现失败经验被新实例使用的链路；
+该演示使用固定离线模型，不代表真实模型的学习收益。

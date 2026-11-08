@@ -16,6 +16,7 @@ from camel.toolkits import FunctionTool
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..memory.store import JsonlStore
+from ..results import ToolResult
 from ..tools.code_tools import CodeTools
 from ..tools.coder_support import CoderSession, code_path, redact, snapshot
 from ..tools.git_tools import GitTools
@@ -43,6 +44,8 @@ def _workspace_lock(rt):
 
 
 class CoderAgent(MasAgent):
+    handles_worker_result = True
+
     def __init__(self, runtime: AgentRuntime, system_message: str = SYSTEM, *, model=None,
                  max_actions: int = 40, max_test_runs: int = 4, max_iteration: int = 8,
                  **kwargs):
@@ -104,17 +107,18 @@ class CoderAgent(MasAgent):
         return success, self._summary, error
 
     def _after(self, ep, response=None, exc=None):
-        # 不复用公共基类的 ok=True 记录规则；按每次工具的真实状态记录。
+        results = []
         for action in self.session.actions[self._episode_start:]:
-            ep.log_action(action["tool"], action["args"], action["ok"],
-                          json.dumps(action["result"], ensure_ascii=False))
+            normalized = ToolResult.from_value(action["result"])
+            ep.log_action(action["tool"], action["args"], normalized.ok,
+                          json.dumps(normalized.output, ensure_ascii=False),
+                          exit_code=normalized.exit_code, timed_out=normalized.timed_out,
+                          error=normalized.error)
+            results.append({"tool": action["tool"], "args": redact(action["args"]), **normalized.to_dict()})
+        if response is not None:
+            response.info["tool_results"] = results
         success, result, error = self.judge_success(response, exc)
-        self.runtime.memory.finish_episode(ep, success, result, error)
-        if self.auto_reflect:
-            try:
-                self.runtime.memory.reflect(ep, model=self.model_backend)
-            except Exception as error:
-                log.warning("coder reflection failed: %s", type(error).__name__)
+        self._complete_episode(ep, success, result, error, response)
 
     def step(self, input_message, response_format=None):
         with self._run_lock:
@@ -145,6 +149,8 @@ class CoderAgent(MasAgent):
             self.runtime, self._system_message.content, model=self.model_backend.models,
             max_actions=self.session.max_actions, max_test_runs=self.session.max_test_runs,
             max_iteration=self.max_iteration, recall_k=self.recall_k, auto_reflect=self.auto_reflect,
+            reflection_model=self.reflection_model, persist_chat=self.persist_chat,
+            chat_key=self.chat_key,
             pause_event=self.pause_event, stop_event=self.stop_event,
             tool_execution_timeout=self.tool_execution_timeout,
         )
@@ -154,6 +160,9 @@ class CoderAgent(MasAgent):
             new.memory.clear()
             for record in self.memory.retrieve():
                 new.memory.write_record(record.memory_record)
+            new._seen_chat_ids = set(self._seen_chat_ids)
+        else:
+            new.reset()
         return new
 
     def execute_task(self, task: CoderTask, *, max_rounds: int = 3) -> CoderTaskResult:

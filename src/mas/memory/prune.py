@@ -9,12 +9,16 @@ from .schemas import Lesson
 
 
 def prune(lessons: list[Lesson], min_uses: int = 5, min_confidence: float = 0.3,
-          max_idle_days: float | None = None) -> tuple[list[Lesson], list[Lesson]]:
-    """返回 (保留的, 淘汰的)。
+          max_idle_days: float | None = None, *, now: float | None = None) -> tuple[list[Lesson], list[Lesson]]:
+    """低可靠度经验须积累足够使用次数；闲置淘汰为显式可选策略。"""
+    import time
 
-    TODO(A, 第 3 周)：
-      - 规则 1：use_count >= min_uses 且 confidence < min_confidence → 淘汰
-      - 规则 2：超过 max_idle_days 天未使用 → 淘汰
-      - 把淘汰记录写入 data/memory/<agent_id>/pruned.jsonl（报告中"记忆演化"的素材）
-    """
-    raise NotImplementedError
+    if min_uses < 1 or not 0 <= min_confidence <= 1 or (max_idle_days is not None and max_idle_days <= 0):
+        raise ValueError("经验淘汰参数无效")
+    now = time.time() if now is None else now
+    kept, removed = [], []
+    for lesson in lessons:
+        unreliable = lesson.use_count >= min_uses and lesson.confidence < min_confidence
+        idle = max_idle_days is not None and now - lesson.updated_at > max_idle_days * 86400
+        (removed if unreliable or idle else kept).append(lesson)
+    return kept, removed

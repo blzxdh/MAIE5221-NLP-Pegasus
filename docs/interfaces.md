@@ -1,4 +1,4 @@
-# 模块接口约定（v0.1）
+# 模块接口约定（v0.2）
 
 B / C / D 只依赖下面这些接口。接口变更需要在群里同步，并更新本文件。
 ✅ 表示已实现，🚧 表示占位（调用会抛 NotImplementedError 或功能是简化版）。
@@ -58,8 +58,9 @@ ep.log_action(tool="shell_exec", args={...}, ok=True, output="...")
 mem.finish_episode(ep, success=True, result="...", used_lessons=[l.lesson_id for l in lessons])  # ✅
 mem.add_lesson("经验内容", tags=["pip"], kind="failure_avoidance")   # ✅
 mem.apply_operations([{"op": "ADD" | "EDIT" | "AGREE" | "REMOVE", ...}])  # ✅
-mem.reflect(ep, model)                         # 🚧 目前返回 []
-mem.stats()                                    # ✅ {episodes, success_rate, avg_duration_s, lessons}
+mem.reflect(ep, model)                         # ✅ 验证反思 JSON 后原子应用经验操作
+mem.prune()                                    # ✅ 淘汰已有充分失败证据的低可靠度经验
+mem.stats()                                    # ✅ 含 verified_episodes / unverified_episodes
 ```
 
 > 使用 `MasAgent` 时，recall 与 record 会在 `step()` / `astep()` 中自动完成，一般不需要手动调用。
@@ -75,8 +76,14 @@ class CoderAgent(MasAgent):
 
 agent = CoderAgent(rt, "system prompt", tools=CodeTools(rt).get_tools())
 agent.step("任务")          # 自动：检索经验并注入 → 调用 CAMEL ChatAgent → 记录经历
-agent.save_chat()           # 对话记忆写入 data/memory/<agent_id>/chat.jsonl
+agent.save_chat()           # 默认已自动保存；手动调用也不会重复追加
 ```
+
+公共基类默认将缺少业务验收的回复记录为 `unverified`，不把模型有回复当作成功。
+工具的规范化执行状态在 `response.info["tool_results"]`；任务验收在 `response.info["task_outcome"]`。
+可重写 `judge_success` 或传 `result_validator(response) -> bool` 检查真实产物。
+已验收的经历默认自动反思；普通 StubModel 不自动生成反思，离线验证需注入专用模型。
+完整的学习、持久化和并发边界见 [公共记忆说明](MEMORY.md)。
 
 ## 6. MasToolkit ✅
 
@@ -101,7 +108,8 @@ class MyTools(MasToolkit):
 - 必须有类型注解和 Google 风格 docstring（CAMEL 会据此生成 tools schema）。
 - 出错时返回字符串，不要抛异常。
 
-Agent 3 的工具统一返回结构化字典（至少 `ok`，失败含 `error`），不使用字符串表示成功 / 失败；它有独立的真实成败记忆钩子，暂不改变其他 agent 的工具接口。
+Agent 3 的工具继续返回结构化字典（至少 `ok`，失败含 `error`），并保留真实成败验收。
+公共层规范化其余工具的返回值用于记录，不强制修改其他成员的工具接口。
 
 ## 7. 调度 ✅（基础）
 

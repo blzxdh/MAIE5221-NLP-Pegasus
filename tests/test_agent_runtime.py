@@ -24,8 +24,8 @@ def test_step_records_episode_and_injects_lessons():
     les = ag.runtime.memory.add_lesson("运行 pytest 前先安装依赖", tags=["pytest"])
     ag.step("帮我运行 pytest")
     ep = ag.runtime.memory.list_episodes()[-1]
-    assert ep.success is True and ep.used_lessons == [les.lesson_id]
-    assert ag.runtime.memory.list_lessons()[0].use_count == 1
+    assert ep.success is None and ep.status == "unverified" and ep.used_lessons == [les.lesson_id]
+    assert ag.runtime.memory.list_lessons()[0].use_count == 0
 
 
 def test_astep_also_hooked():
