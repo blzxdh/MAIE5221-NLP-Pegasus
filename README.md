@@ -23,6 +23,35 @@ mas stats                                             # 查看各 agent 的记�
 mas run "搜索 Python 3.13 新特性并整理成 md"            # 端到端（Planner 完成后可用）
 ```
 
+## 执行后端
+
+运行任务前，启动 Docker Linux 引擎并构建镜像：
+
+```bash
+docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
+mas run "任务描述" --backend docker
+mas eval eval_tasks/sample_tasks.jsonl --backend docker
+mas coder "任务描述" --backend docker
+```
+
+`run`、`eval`、`coder` 默认均为 `docker`。每个需要执行环境的 agent 使用独立容器，
+只挂载自己的工作区；网络、内存、CPU 和进程数量按策略限制。Docker 或镜像不可用时停止，
+不会自动切换到宿主机。命令超时会销毁容器及其中的后台进程；CLI 退出时清理运行环境。
+模型 API 调用由宿主程序负责，容器的 `network=false` 限制的是其内部命令的网络访问。
+
+显式使用 `--backend local` 只适合可信代码调试。该模式仅设置工作目录，不能限制
+绝对路径访问、网络或资源，不能用作正式运行生成代码的沙箱。
+
+Docker Desktop 的用户 socket 可自动识别；也可以通过 `DOCKER_HOST` 显式指定引擎。
+离线测试与真实容器测试分别运行：
+
+```bash
+python -m pytest -q
+MAS_DOCKER_TESTS=1 python -m pytest -q tests/test_docker_integration.py tests/test_coder_docker.py
+```
+
+第二条命令需要已启动引擎和已构建镜像，但不需要模型 API key。
+
 ## 目录结构
 
 ```
