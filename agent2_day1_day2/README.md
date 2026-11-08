@@ -2,7 +2,9 @@
 
 这是 MAIE5221 NLP Pegasus 的 Agent2 模块。现有流程为：生成查询 → 搜索 → 读取正文 → 去重排序 → 输出带来源的证据摘要。代码继续放在 `agent2_day1_day2/`，保留原来的搜索和正文读取接口；分支为 `agent2-web-search`，对应草稿 [PR #4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。
 
-Day 5–6 增加模型查询、证据总结和 Agent1/CAMEL 委派。Day 7–8 增加持久检索历史、同相关性候选的经验排序、有限重试及容器检索 worker。真实模型、真实容器和完整 Planner/Workforce 联网流程仍需实测。
+Day 5–6 增加模型查询、证据总结和 Agent1/CAMEL 委派。Day 7–8 增加持久检索历史、同相关性候选的经验排序、有限重试及容器检索 worker。
+
+2026-11-08，用户 Windows 本机的独立 DeepSeek 入口已完成真实联网验证：2 个来源、2 次模型调用、8 条带引用总结，返回 `success`、`is_mock=false` 且无错误。该结果对应本地 v1.3 路径；真实 Docker 和完整 Planner/Workforce 联调仍待验收。详见 [Windows / DeepSeek 验证记录](docs/WINDOWS_DEEPSEEK_VALIDATION.md)。
 
 ## 安装
 
@@ -37,6 +39,8 @@ python -m pip install -e ".[dev]"
 ```bash
 python -m agent2 --query "multi agent memory research" --top-k 3
 ```
+
+搜索默认固定使用 DuckDuckGo，适配器针对 `ddgs==9.16.1`。未启用或无效的 backend 返回 `INVALID_CONFIG`，不会自动换引擎。HTTP 429 返回 `RATE_LIMITED`，403 返回 `HTTP_FORBIDDEN`，其他非 200 状态（包括 202）返回 `HTTP_ERROR`，这些响应不自动重试。HTTP 200 仍可能因未解析到结果返回 `no_results`，不代表网上没有相关资料；错误输出不包含响应正文、代理地址或凭据。
 
 搜索并读取正文、去重和排序（v1.1，不调用 LLM）：
 
@@ -132,8 +136,29 @@ host 的总预算是软调度截止时间，不能强制终止系统 DNS。团�
 python -m pytest -q -rs
 ```
 
-Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。测试同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`，覆盖历史持久化与读取、失败恢复、隔离边界及现有 CAMEL 接口。完整输出见 [测试日志](evidence/day7_day8_tests.txt)。[离线记忆实验](evidence/day7_day8_memory_demo.json) 的 `demonstration_passed=true`，页面、模型与耗时仍为模拟值。Day 5–6 的验证记录保留为历史快照。
+本轮修复后的全仓离线回归：**404 passed、6 skipped，287 个 subtests 通过**，耗时 20.89 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。该结果来自开发执行环境；最终补丁后的 Windows 全仓回归尚未取得输出。验证出处与限制见 [本轮记录](evidence/windows_deepseek_validation.json)。
 
-当前环境没有 Docker CLI/socket，也没有 DeepSeek/HKGAI 密钥，真实容器和真实模型尚未验收。此前页面读取的 DNS 问题见 [Day 3–4 联网尝试](evidence/day3_day4_live_attempt.json)。离线测试与 mock 容器测试不证明真实网络或模型质量。
+历史 Day 7–8 全仓回归为 **341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。测试同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`，覆盖历史持久化与读取、失败恢复、隔离边界及现有 CAMEL 接口。完整输出见 [历史测试日志](evidence/day7_day8_tests.txt)。[离线记忆实验](evidence/day7_day8_memory_demo.json) 的 `demonstration_passed=true`，页面、模型与耗时仍为模拟值。Day 1–8 的阶段记录保留为历史快照。
 
-当前状态见 [Day 7–8 说明](docs/DAY7_DAY8_STATUS.md)。Day 7、Day 8 是原计划的阶段名称，本轮实现日期为 2026-11-08。
+上述 Day 7–8 历史记录生成时，执行环境没有 Docker CLI/socket 或 DeepSeek/HKGAI 密钥，因此当轮没有完成真实容器与模型验证。此前页面读取的 DNS 问题见 [Day 3–4 联网尝试](evidence/day3_day4_live_attempt.json)。本轮用户本机的独立 DeepSeek 成功记录补充了本地联网验证；离线和 mock 容器测试仍不能证明真实容器运行或模型质量。
+
+阶段实现记录见 [Day 7–8 说明](docs/DAY7_DAY8_STATUS.md)。Day 7、Day 8 是原计划的阶段名称，实现日期为 2026-11-08。
+
+## 本地 DeepSeek 搜索与总结
+
+当 DDGS 无法取得搜索结果时，可显式使用 DeepSeek 官方 Search API 返回的正文完成 Agent2 验证。根目录 `.env` 中配置 `MAS_LLM_PROVIDER=deepseek`、`DEEPSEEK_API_KEY` 和账户支持的 `DEEPSEEK_MODEL`，然后在 PowerShell 运行：
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\run_agent2_deepseek.py --query "What is retrieval-augmented generation (RAG)?" --top-k 2
+```
+
+此入口加载当前项目根目录的 `.env`，最多调用两次研究模型和一次搜索接口；会产生所用服务的正常费用。搜索不自动重试，也不自动改用其他供应商。`STATUS: success`、非零 `SOURCES`、非空 `SUMMARY`、`IS_MOCK: False` 和空 `ERRORS` 表示这一次完整执行成功。`no_results` 或 `partial_success` 需要按实际输出判断，不能作为完整通过。加 `--json` 可查看全部结果。
+
+实现复用 `ResearchAgent` 的查询生成、总结及引用编号校验；DeepSeek 检索词限制为 128 字符，问题仍可为 500 字符。只使用 API 的 `content` 字段作为正文，不将 `summary` 或 `snippet` 当作原文。每次最多返回 5 个来源，各自最多保留 4000 字符，HTTP 响应读取上限为 4 MiB；正文缺失、响应过大、请求失败均返回明确错误。
+
+该入口返回单独的 **v1.3 本地响应**，见 [schema](schemas/research_deepseek_response.schema.json)。`url` 是供应商返回的来源地址；API 未提供最终跳转地址，因此 `final_url` 为 `null`，`provenance.final_url_verified` 为 `false`。`truncated` 表示本地是否截短供应商返回的正文，不保证供应商取得了完整网页。来源内容仍是不可信外部数据，引用有效也不等于结论已被独立核实。
+
+默认 DDGS、v1.2 团队接口和 Docker worker 的凭据边界保持原状。本地 v1.3 结果不直接交给现有 v1.2 Searcher 校验器，也不启用检索历史。本地通过只说明该路径在此次查询下可用，不能替代团队容器验收。
+
+接口参考：[DeepSeek Search & Fetch](https://api-docs.deepseek.com/guides/search/)、[Search 参数](https://api-docs.deepseek.com/api/search/)。
+
