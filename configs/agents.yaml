@@ -36,3 +36,4 @@ sandbox:
 memory:
   recall_k: 3
   chat_window: 20
+  auto_reflect: true

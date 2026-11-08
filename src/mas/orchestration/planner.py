@@ -11,20 +11,54 @@
 """
 from __future__ import annotations
 
+import re
+
 from camel.agents import ChatAgent
 from camel.societies.workforce import Workforce
 from camel.societies.workforce.utils import FailureHandlingConfig, RecoveryStrategy
 from camel.tasks import Task
 
+from ..core.base_agent import MasAgent
+from ..core.runtime import AgentRuntime
 from ..llm import create_model
 from . import prompts
 
 
-def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 600.0) -> Workforce:
+class PlannerMemoryAgent(MasAgent):
+    """规划阶段的验收只检查请求的结构，不将它当作总任务完成率。"""
+
+    def _before(self, input_message):
+        from camel.societies.workforce import utils
+        text = input_message if isinstance(input_message, str) else input_message.content
+        match = re.search(r"conforms to the (TaskAssignResult|TaskAnalysisResult|WorkerConf) schema\.", text)
+        self._phase_schema = getattr(utils, match[1]) if match else None
+        return super()._before(input_message)
+
+    def judge_success(self, response, exc):
+        success, content, error = super().judge_success(response, exc)
+        if exc is not None or response is None or response.terminated:
+            return success, content, error
+        schema = getattr(self, "_active_response_format", None) or getattr(self, "_phase_schema", None)
+        from camel.societies.workforce.utils import TaskResult
+        if schema is None or schema is TaskResult or not hasattr(schema, "model_validate_json"):
+            return success, content, error
+        try:
+            raw = content.strip()
+            if raw.startswith("```json\n") and raw.endswith("```"):
+                raw = raw[8:-3].strip()
+            parsed = schema.model_validate_json(raw)
+            if hasattr(parsed, "assignments") and not parsed.assignments:
+                raise ValueError("分配列表为空")
+        except Exception:
+            return False, content, "规划输出未通过结构验收"
+        return True, content, None
+
+
+def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 600.0,
+                    planner_runtime: AgentRuntime | None = None) -> Workforce:
     """workers: {agent_id: MasAgent}，描述取自 configs/agents.yaml。
 
     TODO(B)：
-      - coordinator / task agent 改为接入 planner 的 AgentRuntime，让拆解也能检索 / 积累经验
       - 根据 planner 经验库中各 agent 的成功率调整分配（可作为原创点）
     """
     model = model or create_model()
@@ -45,7 +79,26 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
                                 RecoveryStrategy.DECOMPOSE, RecoveryStrategy.REASSIGN],
         ),
     )
+    if planner_runtime is None:
+        first_runtime = next((getattr(worker, "runtime", None) for worker in workers.values()), None)
+        planner_runtime = AgentRuntime(
+            "planner", data_root=first_runtime.memory.dir.parent.parent if first_runtime else None,
+            settings=first_runtime.settings if first_runtime else None,
+        )
+    # CAMEL 构造器会把传入的 agent 重建成普通 ChatAgent。构造后再包装，
+    # 保留其追加的规划指令与工具，确保记忆钩子实际存在于最终使用的对象上。
+    for attribute, chat_key in (("coordinator_agent", "coordinator"), ("task_agent", "tasks")):
+        original = getattr(wf, attribute)
+        wrapped = PlannerMemoryAgent(
+            planner_runtime, original.system_message.content, model=original.model_backend.models,
+            tools=list(original._internal_tools.values()), chat_key=chat_key,
+            max_iteration=original.max_iteration, stop_event=original.stop_event,
+            pause_event=original.pause_event,
+        )
+        setattr(wf, attribute, wrapped)
     for aid, agent in workers.items():
+        if isinstance(agent, MasAgent):
+            agent.enforce_worker_result = True
         desc = agent.runtime.config.description if hasattr(agent, "runtime") else aid
         wf.add_single_agent_worker(f"{aid}: {desc}", worker=agent)
     return wf
@@ -53,4 +106,12 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
 
 def run_task(wf: Workforce, content: str, task_id: str) -> Task:
     """同步执行一个顶层任务，返回带 result / state 的 Task。"""
-    return wf.process_task(Task(content=content, id=task_id))
+    planners = [agent for agent in (wf.coordinator_agent, wf.task_agent) if isinstance(agent, MasAgent)]
+    previous = [(agent, agent.current_task_id, agent.current_parent_id) for agent in planners]
+    try:
+        for agent in planners:
+            agent.current_task_id, agent.current_parent_id = task_id, None
+        return wf.process_task(Task(content=content, id=task_id))
+    finally:
+        for agent, old_task, old_parent in previous:
+            agent.current_task_id, agent.current_parent_id = old_task, old_parent
