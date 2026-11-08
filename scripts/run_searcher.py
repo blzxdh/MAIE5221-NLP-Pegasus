@@ -17,6 +17,9 @@ def main(argv=None) -> int:
     source.add_argument('--task', type=Path, help='UTF-8 delegated task JSON')
     parser.add_argument('--top-k', type=int, default=3)
     parser.add_argument('--task-id', default='')
+    parser.add_argument('--backend', choices=('docker', 'local'), default='docker',
+                        help='Docker isolation by default; local is trusted debugging only')
+    parser.add_argument('--data-root', type=Path, help='Directory for this run\'s agent data')
     args = parser.parse_args(argv)
     from mas.agents.searcher import build_searcher, failure_result
     from mas.core import AgentRuntime
@@ -31,14 +34,13 @@ def main(argv=None) -> int:
     else:
         task = {'type': 'research', 'task_id': args.task_id,
                 'query': args.query, 'top_k': args.top_k}
-    # This entry point runs the bounded Python search pipeline on the host.
-    # It never starts a code-execution container or runs downloaded page code.
+    # LLM calls stay on the host; retrieval uses the selected worker backend.
     try:
-        with AgentRuntime('searcher') as runtime:
+        with AgentRuntime('searcher', backend=args.backend, data_root=args.data_root) as runtime:
             result = dispatch_search_task(task, build_searcher(runtime))
     except Exception:
         result = failure_result(task, 'SEARCHER_SETUP_ERROR',
-                                'Could not create the searcher; check DeepSeek/HKGAI configuration.')
+                                'Could not create the searcher; check model and runtime configuration.')
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result['status'] in {'success', 'partial_success'} else 1
 
