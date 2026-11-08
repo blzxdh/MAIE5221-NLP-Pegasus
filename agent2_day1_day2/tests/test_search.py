@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 import subprocess
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -319,8 +319,10 @@ class FakeRatelimitException(FakeDDGSException):
 
 @contextmanager
 def fake_ddgs(response):
-    """Install only the public DDGS surface used by the adapter."""
+    """Install the pinned DDGS surface used by the adapter."""
     package = ModuleType("ddgs")
+    engines = ModuleType("ddgs.engines")
+    engines.ENGINES = {"text": {"duckduckgo": object()}}
     exceptions = ModuleType("ddgs.exceptions")
     exceptions.DDGSException = FakeDDGSException
     exceptions.TimeoutException = FakeTimeoutException
@@ -330,9 +332,14 @@ def fake_ddgs(response):
         factory.return_value.text.side_effect = response
     else:
         factory.return_value.text.return_value = response
+    factory.return_value._get_engines.return_value = [
+        SimpleNamespace(name="duckduckgo", http_client=Mock())
+    ]
     package.DDGS = factory
+    package.engines = engines
     package.exceptions = exceptions
-    with patch.dict(sys.modules, {"ddgs": package, "ddgs.exceptions": exceptions}):
+    with patch.dict(sys.modules, {"ddgs": package, "ddgs.engines": engines,
+                                 "ddgs.exceptions": exceptions}):
         yield factory
 
 
@@ -424,6 +431,18 @@ class CommandLineTests(unittest.TestCase):
     def test_invalid_request_returns_nonzero(self):
         process = self.run_cli("--demo", "--query", "agent memory", "--top-k", "0")
         self.assertNotEqual(process.returncode, 0)
+
+    def test_demo_outputs_utf8_with_legacy_pipe_encoding(self):
+        query = "多智能体记忆 🦄"
+        for encoding in ("gbk", "ascii"):
+            with self.subTest(encoding=encoding), patch.dict(
+                "os.environ", {"PYTHONIOENCODING": encoding, "PYTHONUTF8": "0"}
+            ):
+                process = self.run_cli("--demo", "--query", query, "--top-k", "2")
+                self.assertEqual(process.returncode, 0, process.stderr)
+                response = json.loads(process.stdout)
+                self.assertEqual(response["status"], "success")
+                self.assertEqual(response["query"], query)
 
 
 if __name__ == "__main__":
