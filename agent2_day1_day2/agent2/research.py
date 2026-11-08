@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 import json
+import inspect
 import math
 from time import perf_counter
 
@@ -52,13 +53,15 @@ class ResearchAgent:
     Injected model/retriever implementations should follow the same contracts.
     """
 
-    def __init__(self, model=None, retriever=None):
+    def __init__(self, model=None, retriever=None, *, history=None):
+        self.history = history
         self.model = model if model is not None else CamelResearchModel()
         self.retriever = retriever if retriever is not None else RetrievalAgent(
-            max_chars=4000, candidate_limit=10)
+            max_chars=4000, candidate_limit=10, history=history)
 
     def run(self, task):
         started = perf_counter()
+        observations = []
         response = {
             'schema_version': '1.2', 'task_id': '', 'status': 'error', 'query': '',
             'generated_query': '', 'evidence_summary': [], 'sources': [],
@@ -78,7 +81,7 @@ class ResearchAgent:
                 raise ValueError('Research top_k must be an integer from 1 to 5.')
         except ValueError as exc:
             response['errors'].append({'code': 'INVALID_REQUEST', 'message': str(exc)})
-            return self._finish(response, started)
+            return self._finish(response, started, observations)
         response['metadata']['requested_top_k'] = request.top_k
         try:
             response['metadata']['model_calls'] += 1
@@ -91,23 +94,33 @@ class ResearchAgent:
             response['generated_query'] = query.strip()
         except ModelError as exc:
             response['errors'].append({'code': exc.code, 'message': exc.message})
-            return self._finish(response, started)
+            return self._finish(response, started, observations)
         except (ValueError, TypeError):
             response['errors'].append({'code': 'INVALID_QUERY_OUTPUT', 'message': 'The model did not return a valid search query.'})
-            return self._finish(response, started)
+            return self._finish(response, started, observations)
         except Exception:
             response['errors'].append({'code': 'MODEL_ERROR', 'message': 'Query generation failed.'})
-            return self._finish(response, started)
+            return self._finish(response, started, observations)
         try:
-            retrieved = self.retriever.run({'task_id': request.task_id, 'query': response['generated_query'],
-                                            'context': request.context, 'top_k': request.top_k})
+            retrieval_task = {'task_id': request.task_id, 'query': response['generated_query'],
+                              'context': request.context, 'top_k': request.top_k}
+            # Keep legacy injected retrievers compatible. Observation storage is
+            # call-local, including when CAMEL clones share this engine.
+            try:
+                supports_observations = 'observations' in inspect.signature(self.retriever.run).parameters
+            except (ValueError, TypeError):
+                supports_observations = False
+            if supports_observations:
+                retrieved = self.retriever.run(retrieval_task, observations=observations)
+            else:
+                retrieved = self.retriever.run(retrieval_task)
             self._accept_retrieval(retrieved, response, request.top_k)
         except Exception:
             response['errors'].append({'code': 'RETRIEVAL_ERROR', 'message': 'The retrieval response could not be used.'})
-            return self._finish(response, started)
+            return self._finish(response, started, observations)
         if not response['sources']:
             response['status'] = 'no_results' if response['metadata']['retrieval_status'] == 'no_results' and not response['errors'] else 'error'
-            return self._finish(response, started)
+            return self._finish(response, started, observations)
         try:
             response['metadata']['model_calls'] += 1
             summarized = _json_object(self.model.complete(SUMMARY_SYSTEM, json.dumps({
@@ -123,7 +136,7 @@ class ResearchAgent:
             response['errors'].append({'code': 'MODEL_ERROR', 'message': 'Evidence summarization failed.'})
         if response['evidence_summary']:
             response['status'] = 'partial_success' if response['errors'] else 'success'
-        return self._finish(response, started)
+        return self._finish(response, started, observations)
 
     @staticmethod
     def _accept_retrieval(retrieved, response, limit):
@@ -201,9 +214,16 @@ class ResearchAgent:
             accepted.append({'statement': statement.strip(), 'citations': list(citations)})
         return accepted
 
-    @staticmethod
-    def _finish(response, started):
+    def _finish(self, response, started, observations):
         response['execution_time'] = perf_counter() - started
+        if self.history is not None:
+            try:
+                self.history.record(response, observations=observations)
+            except Exception:
+                response['errors'].append({'code': 'HISTORY_WRITE_ERROR',
+                                           'message': 'Research history could not be saved.'})
+                if response['status'] == 'success':
+                    response['status'] = 'partial_success'
         return response
 
 

@@ -11,6 +11,7 @@ import math
 import re
 import socket
 import ssl
+from time import perf_counter
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 
@@ -161,7 +162,7 @@ class PageFetcher:
         self.transport = transport or _request
         self.resolver = resolver or socket.getaddrinfo
 
-    def fetch(self, url):
+    def fetch(self, url, *, deadline=None):
         result = {"url": url if isinstance(url, str) else "", "final_url": "", "status": "error",
                   "title": "", "text": "", "truncated": False, "error": None}
         try:
@@ -171,6 +172,8 @@ class PageFetcher:
                     or type(self.max_bytes) is not int or not 1 <= self.max_bytes <= 5_000_000
                     or type(self.max_redirects) is not int or not 0 <= self.max_redirects <= 5):
                 raise PageError("INVALID_CONFIG", "Invalid timeout, text limit, byte limit, or redirect limit.")
+            if deadline is not None and (type(deadline) not in (int, float) or not math.isfinite(deadline)):
+                raise PageError("INVALID_CONFIG", "The deadline must be a finite monotonic timestamp.")
             current = url
             visited = set()
             for redirect_count in range(self.max_redirects + 1):
@@ -178,9 +181,14 @@ class PageFetcher:
                 if current in visited:
                     raise PageError("REDIRECT_LOOP", "The page redirected in a loop.")
                 visited.add(current)
+                if deadline is not None and perf_counter() >= deadline:
+                    raise PageError("BUDGET_EXHAUSTED", "The retrieval time budget was exhausted.")
                 address = _resolve_public(host, port, self.resolver)
+                remaining = self.timeout if deadline is None else min(self.timeout, deadline - perf_counter())
+                if remaining <= 0:
+                    raise PageError("BUDGET_EXHAUSTED", "The retrieval time budget was exhausted.")
                 result["final_url"] = current
-                status, headers, body = self.transport(current, address, self.timeout, self.max_bytes)
+                status, headers, body = self.transport(current, address, remaining, self.max_bytes)
                 if type(status) is not int or not isinstance(headers, Mapping) or not isinstance(body, bytes):
                     raise PageError("INVALID_RESPONSE", "The page transport returned an invalid response.")
                 headers = {str(key).lower(): str(value) for key, value in headers.items()}
@@ -191,6 +199,8 @@ class PageFetcher:
                         raise PageError("TOO_MANY_REDIRECTS", "The page exceeded the redirect limit.")
                     current = urljoin(current, headers["location"])
                     continue
+                if status in {500, 502, 503, 504}:
+                    raise PageError("HTTP_TRANSIENT_ERROR", "The page returned a temporary server error.")
                 if not 200 <= status < 300:
                     raise PageError("HTTP_ERROR", f"The page returned HTTP {status}.")
                 if len(body) > self.max_bytes:
