@@ -3,12 +3,17 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 
 from .providers import DDGSProvider, MockProvider
 from .search import WebSearchAgent
 
 
 def main() -> int:
+    # Keep JSON pipes UTF-8 on Windows as well as Linux.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Agent2 web search and page retrieval")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--query", help="Search keywords")

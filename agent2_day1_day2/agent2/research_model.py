@@ -27,6 +27,9 @@ class CamelResearchModel:
     and must otherwise obey the project's provider policy. Each completion
     uses a new ChatAgent, so one task cannot read another task's chat history.
     The async model request is cancelled when the completion timeout expires.
+    Factory-created clients belong to one completion and close before its event
+    loop ends. Explicitly injected backends remain caller-owned; their clients
+    must support the caller's loop lifecycle (StubModel is safe offline).
     """
 
     name = "camel"
@@ -64,13 +67,34 @@ class CamelResearchModel:
             raise ModelError("MODEL_CONFIG_ERROR", f"Configure the {provider} credentials before research.")
         try:
             from mas.llm import create_model
-            self.backend = create_model(provider=provider, temperature=0.2,
-                                        timeout=self.timeout, max_retries=0)
+            return create_model(provider=provider, temperature=0.2,
+                                timeout=self.timeout, max_retries=0)
         except ImportError:
             raise ModelError("MODEL_CONFIG_ERROR", "Install the project to enable its CAMEL model adapter.") from None
         except Exception:
             raise ModelError("MODEL_CONFIG_ERROR", "The research model could not be configured.") from None
-        return self.backend
+
+    @staticmethod
+    async def _close_owned_backend(backend):
+        """Close CAMEL's SDK clients on the loop that performed the request."""
+        failed = False
+        try:
+            client = getattr(backend, '_async_client', None)
+            close = getattr(client, 'close', None)
+            if callable(close):
+                await asyncio.wait_for(close(), timeout=5)
+        except Exception:
+            failed = True
+        finally:
+            try:
+                client = getattr(backend, '_client', None)
+                close = getattr(client, 'close', None)
+                if callable(close):
+                    close()
+            except Exception:
+                failed = True
+        if failed:
+            raise ModelError('MODEL_CLEANUP_ERROR', 'The research model connection could not be closed.')
 
     def complete(self, system_prompt: str, user_prompt: str) -> str:
         if (type(self.timeout) not in (int, float) or not math.isfinite(self.timeout)
@@ -79,15 +103,29 @@ class CamelResearchModel:
         if (not isinstance(system_prompt, str) or len(system_prompt) > 5000
                 or not isinstance(user_prompt, str) or len(user_prompt) > 40000):
             raise ModelError("MODEL_INPUT_ERROR", "The model input exceeds its text budget.")
-        backend = self._backend()
         try:
             from camel.agents import ChatAgent
-            agent = ChatAgent(system_message=system_prompt, model=backend,
-                              tools=[], external_tools=[], message_window_size=4,
-                              max_iteration=1, retry_attempts=1, step_timeout=self.timeout)
 
             async def request():
-                return await asyncio.wait_for(agent.astep(user_prompt), timeout=self.timeout)
+                owned = self.backend is None
+                backend = self._backend()
+                failed = True
+                try:
+                    agent = ChatAgent(system_message=system_prompt, model=backend,
+                                      tools=[], external_tools=[], message_window_size=4,
+                                      max_iteration=1, retry_attempts=1, step_timeout=self.timeout)
+                    response = await asyncio.wait_for(agent.astep(user_prompt), timeout=self.timeout)
+                    failed = False
+                    return response
+                finally:
+                    if owned:
+                        try:
+                            await self._close_owned_backend(backend)
+                        except Exception:
+                            # Preserve the request's timeout/error if cleanup also
+                            # fails. A cleanup failure after success stays visible.
+                            if not failed:
+                                raise
 
             response = asyncio.run(request())
             messages = response.msgs if response is not None else []

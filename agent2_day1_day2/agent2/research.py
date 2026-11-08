@@ -53,6 +53,10 @@ class ResearchAgent:
     Injected model/retriever implementations should follow the same contracts.
     """
 
+    schema_version = '1.2'
+    query_system = QUERY_SYSTEM
+    query_max_chars = 500
+
     def __init__(self, model=None, retriever=None, *, history=None):
         self.history = history
         self.model = model if model is not None else CamelResearchModel()
@@ -63,7 +67,7 @@ class ResearchAgent:
         started = perf_counter()
         observations = []
         response = {
-            'schema_version': '1.2', 'task_id': '', 'status': 'error', 'query': '',
+            'schema_version': self.schema_version, 'task_id': '', 'status': 'error', 'query': '',
             'generated_query': '', 'evidence_summary': [], 'sources': [],
             'errors': [], 'execution_time': 0.0,
             'metadata': {'model': str(getattr(self.model, 'name', 'injected'))[:100],
@@ -85,11 +89,11 @@ class ResearchAgent:
         response['metadata']['requested_top_k'] = request.top_k
         try:
             response['metadata']['model_calls'] += 1
-            planned = _json_object(self.model.complete(QUERY_SYSTEM, json.dumps(
+            planned = _json_object(self.model.complete(self.query_system, json.dumps(
                 {'question': request.query, 'context': request.context}, ensure_ascii=False)))
             query = planned.get('query')
             if (set(planned) != {'query'} or not isinstance(query, str)
-                    or not query.strip() or len(query) > 500):
+                    or not query.strip() or len(query) > self.query_max_chars):
                 raise ValueError('Invalid generated query')
             response['generated_query'] = query.strip()
         except ModelError as exc:

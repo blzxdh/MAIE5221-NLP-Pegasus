@@ -127,6 +127,10 @@ def execute(payload):
 
 
 def main(argv=None):
+    # Keep JSON pipes UTF-8 on Windows as well as Linux.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Run one fixed Agent2 search operation")
     parser.add_argument("--request", required=True)
     args = parser.parse_args(argv)
