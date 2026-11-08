@@ -164,7 +164,9 @@ class SearcherAgent(MasAgent):
         self.search_backend = SandboxSearchBackend(runtime, history=self.history)
         self.search_tools = SearchTools(runtime, backend=self.search_backend)
         self._research_agent = research_agent if research_agent is not None else ResearchAgent(
-            model=CamelResearchModel(backend=self._model_choice),
+            # Default research owns per-call clients; do not borrow MasAgent's
+            # backend across the research loop's separate asyncio.run calls.
+            model=CamelResearchModel(backend=model),
             retriever=self.search_backend, history=self.history)
         self._run_lock = _runtime_lock(runtime)
         self.last_result = None
