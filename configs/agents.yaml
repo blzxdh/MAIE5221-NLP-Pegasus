@@ -23,13 +23,12 @@ agents:
     role: File Operator
     description: 在自己的工作区内增删改查 .md / .txt 文件。
     network: false
-    # 只读写自己的 workspace，不执行代码 / 命令，所以不需要执行器；
-    # 隔离由独立工作目录 + Policy + 路径校验保证（见 docs/AGENT2_AGENT4.md）。
-    needs_sandbox: false
+    needs_sandbox: true
     secrets: []
 
 sandbox:
   image: maie5221-mas-sandbox:latest
+  searcher_image: maie5221-agent2-sandbox:latest
   mem_limit: 1g
   cpus: 1.0
   timeout_s: 60
@@ -37,3 +36,4 @@ sandbox:
 memory:
   recall_k: 3
   chat_window: 20
+  auto_reflect: true

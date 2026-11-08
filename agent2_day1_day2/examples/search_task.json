@@ -1,0 +1,6 @@
+{
+  "task_id": "search_001",
+  "query": "multi agent memory research",
+  "context": "Find sources for the MAIE5221 project.",
+  "top_k": 3
+}

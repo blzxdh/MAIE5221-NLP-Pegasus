@@ -21,6 +21,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from queue import Empty, Queue
 from typing import Sequence
 
@@ -103,6 +104,27 @@ class BaseExecutor(ABC):
                 self.policy.check(Action(self.workspace.agent_id, "shell", "git reset --hard"))
 
 
+def execution_backend(backend: str | None = None, prefer_docker: bool | None = None) -> str:
+    """默认使用 Docker；兼容已有调用方显式传入的 prefer_docker。"""
+    if backend is not None and backend not in {"docker", "local"}:
+        raise ValueError("backend 必须是 docker 或 local")
+    legacy = None if prefer_docker is None else ("docker" if prefer_docker else "local")
+    if backend is not None and legacy is not None and backend != legacy:
+        raise ValueError("backend 与 prefer_docker 的设置冲突")
+    return backend or legacy or "docker"
+
+
+def _docker_environment() -> dict[str, str]:
+    """兼容 Docker Desktop 用户 socket，同时尊重显式配置的 Docker 地址。"""
+    environment = {key: os.environ[key] for key in
+                   ("DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH") if key in os.environ}
+    desktop_socket = Path.home() / ".docker" / "run" / "docker.sock"
+    if (not environment.get("DOCKER_HOST") and not Path("/var/run/docker.sock").exists()
+            and desktop_socket.is_socket()):
+        environment["DOCKER_HOST"] = f"unix://{desktop_socket}"
+    return environment
+
+
 class LocalExecutor(BaseExecutor):
     """显式选择的可信本地调试模式；没有进程 / 文件系统隔离。"""
 
@@ -159,7 +181,7 @@ class DockerExecutor(BaseExecutor):
             if self._container is not None:
                 return
             try:
-                self._client = docker.from_env(timeout=10)
+                self._client = docker.from_env(timeout=10, environment=_docker_environment())
                 self._client.ping()
                 # 镜像须事先构建；执行用户任务时不隐式拉取 / 构建镜像。
                 self._client.images.get(self.image)
@@ -262,9 +284,10 @@ class DockerExecutor(BaseExecutor):
         raise NotImplementedError("请通过 executor.run / run_argv 调用，不能绕过公共执行策略")
 
 
-def make_executor(workspace: Workspace, policy: Policy, prefer_docker: bool = False,
-                  image: str = "maie5221-mas-sandbox:latest") -> BaseExecutor:
-    if prefer_docker:
+def make_executor(workspace: Workspace, policy: Policy, prefer_docker: bool | None = None,
+                  image: str = "maie5221-mas-sandbox:latest", *,
+                  backend: str | None = None) -> BaseExecutor:
+    if execution_backend(backend, prefer_docker) == "docker":
         ex = DockerExecutor(workspace, policy, image)
         ex.start()
         return ex

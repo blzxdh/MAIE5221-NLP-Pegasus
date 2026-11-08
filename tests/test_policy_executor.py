@@ -1,4 +1,3 @@
-import subprocess
 import sys
 
 import pytest
@@ -25,11 +24,10 @@ def test_dangerous_denied_by_default(tmp_path, cmd):
 
 def test_dangerous_allowed_when_approved(tmp_path):
     seen = []
-    cmd = subprocess.list2cmdline([sys.executable, "-c", "print('approved')"])
     # 强制判定为需审批，不执行依赖 POSIX 的删除命令。
     ex = _ex(tmp_path, approval=lambda a: seen.append(a) or True)
     ex.policy.is_dangerous = lambda action: True
-    assert ex.run(cmd).ok
+    assert ex.run_argv([sys.executable, "-c", "print('approved')"]).ok
     assert seen and seen[0].kind == "shell"
 
 

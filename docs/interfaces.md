@@ -1,4 +1,4 @@
-# 模块接口约定（v0.1）
+# 模块接口约定（v0.2）
 
 B / C / D 只依赖下面这些接口。接口变更需要在群里同步，并更新本文件。
 ✅ 表示已实现，🚧 表示占位（调用会抛 NotImplementedError 或功能是简化版）。
@@ -9,12 +9,12 @@ B / C / D 只依赖下面这些接口。接口变更需要在群里同步，并�
 from mas.core import AgentRuntime
 from mas.orchestration.hitl import console_approval
 
-rt = AgentRuntime("coder", approval_fn=console_approval)   # agent_id ∈ planner / searcher / coder / filer
+rt = AgentRuntime("coder", approval_fn=console_approval, backend="docker")
 rt.config       # AgentConfig（来自 configs/agents.yaml）
 rt.workspace    # Workspace：该 agent 专属的文件系统
 rt.memory       # MemoryManager：该 agent 的记忆
 rt.policy       # Policy：网络 / 密钥 / 危险操作审批
-rt.executor     # 按需创建；coder 默认 DockerExecutor，失败不降级
+rt.executor     # 按需创建；所有需要执行环境的 agent 默认 DockerExecutor，失败不降级
 rt.close()      # 清理容器；也可以使用 with AgentRuntime("coder") as rt
 ```
 
@@ -39,11 +39,12 @@ r = rt.executor.run_argv(["python", "a file.py", "literal & argument"], timeout=
 r.exit_code, r.stdout, r.stderr, r.duration_s, r.timed_out, r.ok
 ```
 
-- coder 默认 Docker；镜像须提前构建，Docker / 镜像不可用会抛错，不会转到宿主机执行。其他 agent 的后端默认暂不变；`prefer_docker=True` 也会严格要求 Docker。
+- 所有需要执行环境的 agent 默认 Docker；镜像须提前构建，Docker / 镜像不可用会抛错，不会转到宿主机执行。`run / eval / coder` 的 `--backend docker|local` 明确选择后端，默认 `docker`。
 - Docker 仅挂载该 runtime 的工作区到 `/workspace`，使用非 root 用户并设置网络、内存、CPU 和进程数限制。命令串行执行；超时销毁整个容器，下一次命令重建，工作区文件保留。
 - `run_argv` 不经过 shell，文件名 / Git 提交信息等应作为独立参数传入；`run` 是显式 shell 命令接口。两者都会执行 Policy 检查，但正则审批不是任意代码的权限防火墙。
 - 普通执行不注入 DeepSeek / HKGAI / GitHub 凭据，即使旧配置的 `secrets` 列出这些变量也不注入；长期容器没有宿主机密钥。Agent 3 的 GitHub 推送使用独立只读 bundle 凭据容器，见 `AGENT3.md`。
-- `AgentRuntime("coder", prefer_docker=False)` 仅用于可信本地调试，没有文件系统 / 网络隔离。正式运行生成代码必须使用 Docker。
+- `AgentRuntime("coder", backend="local")` 仅用于可信本地调试，没有文件系统 / 网络隔离。原有显式 `prefer_docker=False` 调用保持兼容；与 `backend` 冲突时抛错。正式运行生成代码必须使用 Docker。
+- `run / eval` 会在创建模型前准备执行环境；构建失败、正常返回、任务异常或中断都清理已经创建的容器。单独创建 runtime 时，用 `with AgentRuntime(...)` 或 `close()` 清理。
 - `DockerExecutor.as_terminal_toolkit()` 暂不开放，防止绕过公共审批与超时清理；工具通过 `run / run_argv` 接入。
 
 ## 4. MemoryManager
@@ -57,8 +58,9 @@ ep.log_action(tool="shell_exec", args={...}, ok=True, output="...")
 mem.finish_episode(ep, success=True, result="...", used_lessons=[l.lesson_id for l in lessons])  # ✅
 mem.add_lesson("经验内容", tags=["pip"], kind="failure_avoidance")   # ✅
 mem.apply_operations([{"op": "ADD" | "EDIT" | "AGREE" | "REMOVE", ...}])  # ✅
-mem.reflect(ep, model)                         # 🚧 目前返回 []
-mem.stats()                                    # ✅ {episodes, success_rate, avg_duration_s, lessons}
+mem.reflect(ep, model)                         # ✅ 验证反思 JSON 后原子应用经验操作
+mem.prune()                                    # ✅ 淘汰已有充分失败证据的低可靠度经验
+mem.stats()                                    # ✅ 含 verified_episodes / unverified_episodes
 ```
 
 > 使用 `MasAgent` 时，recall 与 record 会在 `step()` / `astep()` 中自动完成，一般不需要手动调用。
@@ -74,8 +76,14 @@ class CoderAgent(MasAgent):
 
 agent = CoderAgent(rt, "system prompt", tools=CodeTools(rt).get_tools())
 agent.step("任务")          # 自动：检索经验并注入 → 调用 CAMEL ChatAgent → 记录经历
-agent.save_chat()           # 对话记忆写入 data/memory/<agent_id>/chat.jsonl
+agent.save_chat()           # 默认已自动保存；手动调用也不会重复追加
 ```
+
+公共基类默认将缺少业务验收的回复记录为 `unverified`，不把模型有回复当作成功。
+工具的规范化执行状态在 `response.info["tool_results"]`；任务验收在 `response.info["task_outcome"]`。
+可重写 `judge_success` 或传 `result_validator(response) -> bool` 检查真实产物。
+已验收的经历默认自动反思；普通 StubModel 不自动生成反思，离线验证需注入专用模型。
+完整的学习、持久化和并发边界见 [公共记忆说明](MEMORY.md)。
 
 ## 6. MasToolkit ✅
 
@@ -100,7 +108,8 @@ class MyTools(MasToolkit):
 - 必须有类型注解和 Google 风格 docstring（CAMEL 会据此生成 tools schema）。
 - 出错时返回字符串，不要抛异常。
 
-Agent 3 的工具统一返回结构化字典（至少 `ok`，失败含 `error`），不使用字符串表示成功 / 失败；它有独立的真实成败记忆钩子，暂不改变其他 agent 的工具接口。
+Agent 3 的工具继续返回结构化字典（至少 `ok`，失败含 `error`），并保留真实成败验收。
+公共层规范化其余工具的返回值用于记录，不强制修改其他成员的工具接口。
 
 ## 7. 调度 ✅（基础）
 

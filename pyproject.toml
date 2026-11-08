@@ -15,20 +15,21 @@ dependencies = [
     "rank-bm25>=0.2.2",     # A：经验检索
     "jieba>=0.42",          # A：中文分词
     "docker>=7.0",          # A：DockerExecutor
-    "ddgs",                 # C：SearchToolkit.search_duckduckgo 依赖
-    "beautifulsoup4>=4.12", # C：网页正文提取
-    "requests>=2.28",       # C：fetch_page 抓取网页
+    "ddgs==9.16.1",         # C：与独立检索模块使用相同 provider
+    "beautifulsoup4>=4.12,<5", # C：网页正文提取
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "jsonschema>=4,<5"]
 
 [project.scripts]
 mas = "mas.main:main"
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["src", "agent2_day1_day2"]
+include = ["mas*", "agent2"]
+namespaces = false
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
+testpaths = ["tests", "agent2_day1_day2/tests"]
+pythonpath = ["src", "agent2_day1_day2"]

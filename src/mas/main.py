@@ -12,20 +12,41 @@ from __future__ import annotations
 import argparse
 import json
 import uuid
+from contextlib import ExitStack, contextmanager
 
 from dotenv import load_dotenv
 
 
-def _build_system(approval_fn=None):
+def _build_system(approval_fn=None, *, backend: str = "docker"):
     from .agents import BUILDERS
     from .core import AgentRuntime
     from .llm import create_model
     from .orchestration.planner import build_workforce
 
-    model = create_model()
-    workers = {aid: build(AgentRuntime(aid, approval_fn=approval_fn), model=model)
-               for aid, build in BUILDERS.items()}
-    return workers, build_workforce(workers, model=model)
+    # 构建中途失败时也清理已经创建的容器；先确认执行环境，再调用模型。
+    with ExitStack() as cleanup:
+        runtimes = {}
+        for aid in BUILDERS:
+            runtime = AgentRuntime(aid, approval_fn=approval_fn, backend=backend)
+            cleanup.callback(runtime.close)
+            runtimes[aid] = runtime
+            if runtime.config.needs_sandbox:
+                _ = runtime.executor
+        model = create_model()
+        workers = {aid: build(runtimes[aid], model=model) for aid, build in BUILDERS.items()}
+        workforce = build_workforce(workers, model=model)
+        # 成功后由 _managed_system 接管生命周期。
+        cleanup.pop_all()
+        return workers, workforce
+
+
+@contextmanager
+def _managed_system(approval_fn=None, *, backend: str = "docker"):
+    workers, workforce = _build_system(approval_fn, backend=backend)
+    with ExitStack() as cleanup:
+        for worker in workers.values():
+            cleanup.callback(worker.runtime.close)
+        yield workers, workforce
 
 
 def cmd_stats(_args) -> None:
@@ -39,9 +60,9 @@ def cmd_run(args) -> None:
     from .orchestration.hitl import console_approval
     from .orchestration.planner import run_task
 
-    _, wf = _build_system(console_approval)
-    task = run_task(wf, args.task, task_id=f"t-{uuid.uuid4().hex[:8]}")
-    print(f"\n[state] {task.state}\n[result]\n{task.result}")
+    with _managed_system(console_approval, backend=args.backend) as (_, wf):
+        task = run_task(wf, args.task, task_id=f"t-{uuid.uuid4().hex[:8]}")
+        print(f"\n[state] {task.state}\n[result]\n{task.result}")
 
 
 def cmd_chat(_args) -> None:
@@ -54,13 +75,12 @@ def cmd_eval(args) -> None:
     from .orchestration.hitl import console_approval
     from .orchestration.planner import run_task
 
-    _, wf = _build_system(console_approval)
+    with _managed_system(console_approval, backend=args.backend) as (_, wf):
+        def run_fn(task_id: str, text: str):
+            t = run_task(wf, text, task_id)
+            return str(t.state).endswith("DONE"), t.result
 
-    def run_fn(task_id: str, text: str):
-        t = run_task(wf, text, task_id)
-        return str(t.state).endswith("DONE"), t.result
-
-    print(json.dumps(run_eval(load_tasks(args.tasks), run_fn), ensure_ascii=False, indent=2))
+        print(json.dumps(run_eval(load_tasks(args.tasks), run_fn), ensure_ascii=False, indent=2))
 
 
 def cmd_coder(args) -> None:
@@ -70,7 +90,8 @@ def cmd_coder(args) -> None:
     from .core import AgentRuntime
     from .orchestration.hitl import console_approval
 
-    with AgentRuntime("coder", approval_fn=console_approval) as runtime:
+    with AgentRuntime("coder", approval_fn=console_approval, backend=args.backend) as runtime:
+        _ = runtime.executor
         agent = build_coder(runtime)
         task = CoderTask(args.task, required_tools=tuple(args.require), test_path=args.test_path)
         result = agent.execute_task(task, max_rounds=args.max_rounds)
@@ -85,14 +106,21 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stats").set_defaults(fn=cmd_stats)
     sub.add_parser("chat").set_defaults(fn=cmd_chat)
-    r = sub.add_parser("run"); r.add_argument("task"); r.set_defaults(fn=cmd_run)
-    e = sub.add_parser("eval"); e.add_argument("tasks"); e.set_defaults(fn=cmd_eval)
+    r = sub.add_parser("run")
+    r.add_argument("task")
+    r.set_defaults(fn=cmd_run)
+    e = sub.add_parser("eval")
+    e.add_argument("tasks")
+    e.set_defaults(fn=cmd_eval)
     c = sub.add_parser("coder", help="独立运行 Agent 3（无需其他 agent）")
     c.add_argument("task")
     c.add_argument("--require", nargs="+", default=["run_tests"])
     c.add_argument("--test-path", default="tests")
     c.add_argument("--max-rounds", type=int, default=3)
     c.set_defaults(fn=cmd_coder)
+    for command in (r, e, c):
+        command.add_argument("--backend", choices=("docker", "local"), default="docker",
+                             help="默认 docker；local 仅供可信代码调试，没有文件系统或网络隔离")
     args = p.parse_args()
     args.fn(args)
 

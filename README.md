@@ -6,12 +6,12 @@
 
 Agent 3 已实现代码工具、JUnit 测试验收、有界修复、Git commit / 审批 push 和结构化交接。默认 Docker，普通执行不注入凭据。独立运行、无 API 演示和后续对接方式见 [Agent 3 开发说明](docs/AGENT3.md)；执行底座见 [沙箱说明](docs/AGENT3_SANDBOX.md)。
 
-Agent 2（Searcher）和 Agent 4（Filer）已实现联网检索与 `.md` / `.txt` 文件工具：覆盖 / 编辑 / 删除前备份到 `.backup/`、删除需人类审批、按真实工具调用判定成败，见 [Agent 2 / Agent 4 开发说明](docs/AGENT2_AGENT4.md)。
+Agent 4（Filer）已实现 `.md` / `.txt` 文件工具：覆盖 / 编辑 / 删除前备份到 `.backup/`、删除需人类审批、按真实工具调用判定成败，见 [Agent 4 开发说明](docs/AGENT4.md)。
 
 - 底座：[CAMEL-AI](https://github.com/camel-ai/camel) `0.2.90`（只用它的 ChatAgent / Workforce / 部分 Toolkit）
 - 模型：**只用 DeepSeek / HKGAI**，禁止 OpenAI / Anthropic
 - 记忆：每个 agent 一个目录，全部是本地 JSON
-- 沙箱：每个 agent 独立工作目录；只有需要执行代码的 coder 使用独立 Docker 容器
+- 沙箱：每个 agent 独立工作目录 + 独立 Docker 容器
 
 ## 快速开始
 
@@ -25,10 +25,40 @@ mas stats                                             # 查看各 agent 的记�
 mas run "搜索 Python 3.13 新特性并整理成 md"            # 端到端（Planner 完成后可用）
 ```
 
+## 执行后端
+
+运行任务前，启动 Docker Linux 引擎并构建镜像：
+
+```bash
+docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
+mas run "任务描述" --backend docker
+mas eval eval_tasks/sample_tasks.jsonl --backend docker
+mas coder "任务描述" --backend docker
+```
+
+`run`、`eval`、`coder` 默认均为 `docker`。每个需要执行环境的 agent 使用独立容器，
+只挂载自己的工作区；网络、内存、CPU 和进程数量按策略限制。Docker 或镜像不可用时停止，
+不会自动切换到宿主机。命令超时会销毁容器及其中的后台进程；CLI 退出时清理运行环境。
+模型 API 调用由宿主程序负责，容器的 `network=false` 限制的是其内部命令的网络访问。
+
+显式使用 `--backend local` 只适合可信代码调试。该模式仅设置工作目录，不能限制
+绝对路径访问、网络或资源，不能用作正式运行生成代码的沙箱。
+
+Docker Desktop 的用户 socket 可自动识别；也可以通过 `DOCKER_HOST` 显式指定引擎。
+离线测试与真实容器测试分别运行：
+
+```bash
+python -m pytest -q
+MAS_DOCKER_TESTS=1 python -m pytest -q tests/test_docker_integration.py tests/test_coder_docker.py
+```
+
+第二条命令需要已启动引擎和已构建镜像，但不需要模型 API key。
+
 ## 目录结构
 
 ```
 configs/agents.yaml        每个 agent 的角色、是否联网、可注入的密钥
+agent2_day1_day2/          Agent 2 独立检索包（schema、provider、worker 与配套测试）
 scripts/smoke_deepseek.py  DeepSeek 工具调用冒烟测试
 eval_tasks/                样例任务（JSONL）
 src/mas/
@@ -55,4 +85,10 @@ data/                      运行时生成，不入库：memory/<agent>/  worksp
 ## 文档
 
 - [模块接口](docs/interfaces.md)
-- [Agent 2 / Agent 4（Searcher / Filer）](docs/AGENT2_AGENT4.md)
+- [公共结果验收、记忆进化与对话恢复](docs/MEMORY.md)
+- [Agent 4（Filer）](docs/AGENT4.md)
+
+公共 agent 已接入真实工具状态记录、未验证结果区分、独立反思会话、经验操作校验和原子维护，
+并支持新实例恢复对话。Planner 的最终协调/规划对象也使用公共记忆钩子。
+运行 `python scripts/smoke_memory.py` 可在无 API key 的情况下重现失败经验被新实例使用的链路；
+该演示使用固定离线模型，不代表真实模型的学习收益。
