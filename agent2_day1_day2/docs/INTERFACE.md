@@ -33,7 +33,8 @@
 ```python
 from agent2 import RetrievalAgent, retrieve_pages
 
-response = RetrievalAgent(timeout=10, max_retries=1, max_chars=4000).run(task)
+response = RetrievalAgent(timeout=10, max_retries=1, max_chars=4000,
+                          page_retries=1, total_timeout=60).run(task)
 response = retrieve_pages("multi agent memory research", top_k=3)
 ```
 
@@ -53,14 +54,14 @@ response = retrieve_pages("multi agent memory research", top_k=3)
 
 URL 比较会移除片段、`utm_*`、`fbclid`、`gclid` 和默认端口，统一主机名大小写。HTTP 与 HTTPS、路径拼写、其他查询参数及其顺序仍保留区别。比较键不会替换返回的原始证据 URL。重复页面保留首次出现的一条。
 
-排序使用查询词覆盖率：标题权重 0.5，摘要 0.2，正文 0.3；英文忽略大小写，中文使用单字及相邻双字词。重复堆叠关键词不会提高覆盖率，同分保留原顺序。它是 Day 4 的简单基线，不具备语义理解或来源可信度判断。
+排序使用查询词覆盖率：标题权重 0.5，摘要 0.2，正文 0.3；英文忽略大小写，中文使用单字及相邻双字词。重复堆叠关键词不会提高覆盖率，同分保留候选顺序。默认是 Day 4 的简单基线，不具备语义理解或来源可信度判断。Day 7 开启 history 后，仅在抓取前词面相关性相同的候选之间参考历史域名结果调整顺序；抓取后的正文排序公式不变。
 
 新增的 `metadata`：
 
 | 字段 | 含义 |
 |---|---|
 | `candidate_limit` | 本次请求的候选上限；前置校验失败时为 0 |
-| `pages_attempted` | 去重后实际调用页面读取器的次数 |
+| `pages_attempted` | 实际开始读取的去重候选数；同一候选的重试不重复计数 |
 | `pages_succeeded` | 返回非空正文且字段可用的次数，可能随后因最终 URL 重复被排除 |
 | `duplicates_removed` | 抓取前后移除的 URL 重复条数 |
 | `invalid_removed` | 去重和排序阶段过滤的无效字段/URL 条数；不包含全部网络失败 |
@@ -96,9 +97,11 @@ page = fetch_page("https://docs.python.org/3/tutorial/", max_chars=4000, timeout
 
 v1.0 的成功结果指有效搜索条目，不代表网页正文可读。两种响应的 `errors` 均为 `{"code": "...", "message": "..."}` 列表，不透传底层异常或带敏感信息的错误 URL。单页失败进入检索响应时保留安全错误码，说明文字简化为候选读取失败。
 
-输入与配置错误包括 `INVALID_REQUEST`、`INVALID_CONFIG`、`INVALID_TASK_FILE`；搜索错误包括 `DEPENDENCY_MISSING`、`TIMEOUT`、`RATE_LIMITED`、`PROVIDER_ERROR`、`INVALID_RESPONSE`、`INVALID_RESULT`。单页读取还可能返回 `INVALID_URL`、`DNS_ERROR`、`BLOCKED_URL`、`REDIRECT_LOOP`、`INVALID_REDIRECT`、`TOO_MANY_REDIRECTS`、`HTTP_ERROR`、`PAGE_TOO_LARGE`、`UNSUPPORTED_CONTENT`、`UNSUPPORTED_ENCODING`、`EMPTY_PAGE`、`TLS_ERROR` 和 `FETCH_ERROR`。`MOCK_FETCH_DISABLED` 表示尝试读取离线示例 URL，流程会提前停止。
+输入与配置错误包括 `INVALID_REQUEST`、`INVALID_CONFIG`、`INVALID_TASK_FILE`；搜索错误包括 `DEPENDENCY_MISSING`、`TIMEOUT`、`RATE_LIMITED`、`PROVIDER_ERROR`、`INVALID_RESPONSE`、`INVALID_RESULT`。单页读取还可能返回 `INVALID_URL`、`DNS_ERROR`、`BLOCKED_URL`、`REDIRECT_LOOP`、`INVALID_REDIRECT`、`TOO_MANY_REDIRECTS`、`HTTP_ERROR`、`HTTP_TRANSIENT_ERROR`、`BUDGET_EXHAUSTED`、`PAGE_TOO_LARGE`、`UNSUPPORTED_CONTENT`、`UNSUPPORTED_ENCODING`、`EMPTY_PAGE`、`TLS_ERROR` 和 `FETCH_ERROR`。`MOCK_FETCH_DISABLED` 表示尝试读取离线示例 URL，流程会提前停止。
 
-`timeout` 必须为 `(0, 60]` 内的有限数；`max_retries` 为整数 0–2；`max_chars` 为整数 1–100000。重试只作用于标记为可重试的搜索异常。`execution_time` 统计整个调用实际耗时；网络超时设置不是整个任务的严格截止时间，DNS、多个候选和重试都会影响总耗时。
+`timeout` 必须为 `(0, 60]` 内的有限数；`max_retries` 为整数 0–2，控制搜索 provider 重试；`max_chars` 为整数 1–100000。Day 8 新增 `page_retries`（整数 0–2，默认 1）和 `total_timeout`（`(0,300]` 秒，默认 60）。页面仅对 `TIMEOUT`、`DNS_ERROR`、`HTTP_TRANSIENT_ERROR`（HTTP 500/502/503/504）重试；403/429、TLS 校验失败、私网/非法 URL 等不重试。
+
+每次搜索尝试、网页读取及重定向检查剩余预算；耗尽时不启动下一个候选，保留已取得的页面并返回 `BUDGET_EXHAUSTED`。`execution_time` 统计实际调用耗时。host 的预算是软调度截止时间，系统 DNS 或注入实现可能超时返回；Docker worker 的命令级硬超时由执行器另行负责，不能把两者混同。
 
 CLI 成功或部分成功退出码为 0，无结果和业务错误为 1，命令行语法错误通常为 2。`--demo` 与正文读取模式不能同时使用。
 
@@ -143,7 +146,7 @@ result = research(task)
 
 一次研究最多执行两次模型 completion：第一次生成查询，第二次综合证据。没有可用页面时不调用总结模型。默认 `CamelResearchModel` 使用独立会话、无工具、30 秒 completion 超时；可设置为 `(0,60]` 秒。自建默认 backend 的底层重试关闭，外部注入 backend 的连接配置由调用者负责。模型响应最多接受 16000 字符。页面抓取仍有自己的网络操作超时，因此这不构成完整研究任务的严格截止时间。
 
-成功状态的含义：`success` 表示生成了带合法引用的摘要且无处理错误；`partial_success` 表示有合法摘要但部分检索失败；`no_results` 表示搜索无结果且没有其他错误；`error` 表示输入、模型、检索或总结失败。总结失败时可能仍保留已取得的 `sources`，但不能将其当作成功摘要。
+成功状态的含义：`success` 表示生成了带合法引用的摘要且无处理错误；`partial_success` 表示有合法摘要但有检索或历史存储等处理错误；`no_results` 表示搜索无结果且没有其他错误；`error` 表示输入、模型、检索或总结失败。总结失败时可能仍保留已取得的 `sources`，但不能将其当作成功摘要。
 
 新增错误包括 `MODEL_CONFIG_ERROR`、`MODEL_INPUT_ERROR`、`MODEL_RESPONSE_ERROR`、`MODEL_TIMEOUT`、`MODEL_ERROR`、`INVALID_QUERY_OUTPUT`、`INVALID_SUMMARY_OUTPUT`、`MOCK_EVIDENCE_REJECTED`、`INVALID_SOURCE`、`NO_READABLE_SOURCES` 和 `RETRIEVAL_ERROR`。完整响应约定见 `schemas/research_response.schema.json`。
 
@@ -156,3 +159,53 @@ result = research(task)
 `step` / `astep` 返回 CAMEL `ChatAgentResponse`；消息中的 `TaskResult.content` 是 v1.2 JSON，`failed` 由实际证据状态产生。`msg.parsed` 与 JSON 文本中的失败标记保持一致。`clone` 重建工具并保留同一 searcher runtime，其他 Agent 的 runtime/记忆不共用。
 
 原 `SearchTools.web_search(query, k=5)` 仍返回列表，`fetch_page(url, max_chars=4000)` 仍返回字符串。后者成功为正文，失败为含 `error` 的 JSON 字符串；需要完整状态和来源信息时应使用研究入口，不应通过字符串内容猜测研究成功与否。
+
+
+## 检索历史（Day 7）
+
+```python
+from agent2.history import HistoryStore
+from agent2.research import ResearchAgent
+
+history = HistoryStore("data/agent2_private/memory", max_entries=100)
+result = ResearchAgent(history=history).run(task)
+print(history.metrics())
+print(history.plan(task["query"]))
+```
+
+独立 `ResearchAgent()` 默认没有持久历史；团队默认 Searcher 在自己的工作区中创建 `memory/agent2_history.json`。历史不加入 v1.2 响应字段，现有 Schema 保持有效。
+
+文件格式为 `schema_version="1.0"`、`records`、`metrics`。默认保留最近 100 条，`max_entries` 可设为 1–200，文件最多 2 MB。每条记录包含：
+
+| 字段 | 含义 |
+|---|---|
+| `recorded_at` | 写入时的 UTC 时间 |
+| `query`、`generated_query` | 最多 500 字符，URL 简化为 origin，可识别凭据模式脱敏 |
+| `status`、`success` | 实际状态；有非空来源和合法编号引用的成功/部分成功才算完成 |
+| `execution_time` | 研究流程记录的秒数 |
+| `is_mock`、`error_codes`、`source_count` | mock 标记、安全错误码及来源数量 |
+| `outcomes` | 最多 20 项 `{domain, origin, success, error_code}` |
+
+不保存页面正文、摘要全文、URL 路径、查询参数或 fragment。凭据脱敏是预防措施，不能保证识别任意秘密，输入任务仍不应携带密钥。
+
+`plan(query)` 返回 `preferred_domains`、`deprioritized_domains`、`episodes_considered`。它忽略 mock、超过 30 天或明显未来的记录，选择最多 20 条词面相似历史；每域参考最近 3 次任务的可读结果，各列表最多 10 个域名。相似度是查询词集合的 Jaccard 至少 0.25，交集还需达到 `min(2, 当前查询词数)`。一条任务中同域有可读页面即记一次成功，不能靠重复 URL 放大权重。提示仅用于同相关性候选的顺序，不构成可信度分数或永久封禁。
+
+`RetrievalAgent(..., history=history).run(task, observations=[])` 可将本次实际尝试的结果追加到调用者列表，格式为 `{url, success, error_code}`。每个候选重试结束后记录一次，成功跳转可额外记录目标 URL；未执行的候选不记作站点失败。该列表只用于内部衔接，保存时会缩减为 origin。
+
+| `metrics()` 字段 | 定义 |
+|---|---|
+| `recorded_tasks` | 当前保留窗口中成功写入的尝试数，包含无效请求、模型失败和 mock |
+| `completed_tasks` | 状态成功/部分成功，且有来源及合法引用的记录数 |
+| `task_completion_rate` | `completed_tasks / recorded_tasks`；空窗口为 0 |
+| `mean_execution_time` | 保留窗口的平均执行秒数；空窗口为 0 |
+| `mock_tasks` | 上述记录中的 mock 数量 |
+
+这是窗口运行统计，不是独立评测集准确率。模型或 runtime 在进入研究流程前就初始化失败的调用可能没有历史记录。
+
+历史通过原子替换保存，并使用线程锁和跨进程锁。拒绝符号链接路径；POSIX 使用目录描述符和 `O_NOFOLLOW`，Windows 下仍要求历史根目录不被不可信进程修改。损坏或超限文件保留，不自动覆盖。读取失败返回 `HISTORY_READ_ERROR` 后沿用默认候选顺序；写入失败返回 `HISTORY_WRITE_ERROR`，保留现有证据，原 `success` 调整为 `partial_success`。
+
+## 容器检索（Day 8）
+
+`SandboxSearchBackend(runtime, history=None)` 将 `run`（v1.1）、`search`（v1.0）、`fetch`（单页响应）送到固定 worker。默认团队调用使用 Docker，只挂载 searcher 工作区；LLM 在 host，模型密钥不传容器。worker 的临时请求文件使用独立任务目录，stdout 响应按结构、大小和请求 ID 校验；不能提供任意命令或跨工作区路径。
+
+`--backend local` 是显式可信调试选项，不能作为隔离验收。容器启动、执行、超时或响应校验失败时返回结构化错误，不自动 host 重试。镜像、资源与真实测试命令见 [沙箱说明](../../docs/AGENT2_SANDBOX.md)。
