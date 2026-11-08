@@ -10,6 +10,10 @@ from dotenv import load_dotenv
 
 
 def main(argv=None) -> int:
+    # Keep JSON pipes UTF-8 on Windows as well as Linux.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     load_dotenv()
     parser = argparse.ArgumentParser(description="Agent1 -> Agent2 research handoff")
     source = parser.add_mutually_exclusive_group(required=True)
