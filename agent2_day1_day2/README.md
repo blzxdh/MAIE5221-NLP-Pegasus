@@ -1,8 +1,8 @@
-# Agent2：Day 1–6 搜索、网页读取与证据总结
+# Agent2：Day 1–8 搜索、证据总结与检索经验
 
 这是 MAIE5221 NLP Pegasus 的 Agent2 模块。现有流程为：生成查询 → 搜索 → 读取正文 → 去重排序 → 输出带来源的证据摘要。代码继续放在 `agent2_day1_day2/`，保留原来的搜索和正文读取接口；分支为 `agent2-web-search`，对应草稿 [PR #4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。
 
-Day 5 增加模型生成查询和多页面总结，Day 6 增加 Agent1 的结构化委派入口及 CAMEL worker 适配。当前已做离线接口测试；真实模型、真实网页和完整 Planner/Workforce 联网流程尚未验收。
+Day 5–6 增加模型查询、证据总结和 Agent1/CAMEL 委派。Day 7–8 增加持久检索历史、同相关性候选的经验排序、有限重试及容器检索 worker。真实模型、真实容器和完整 Planner/Workforce 联网流程仍需实测。
 
 ## 安装
 
@@ -51,12 +51,16 @@ python -m agent2 --url "https://docs.python.org/3/tutorial/" --max-chars 4000
 python -m agent2 --query "What are common approaches to persistent agent memory?" --top-k 3 --research
 ```
 
-通过 Agent1 委派接口运行（v1.2）：
+通过 Agent1 委派接口运行（v1.2，默认 Docker）：
 
 ```bash
-python scripts/run_searcher.py --task agent2_day1_day2/examples/research_task.json
-python scripts/run_searcher.py --query "Find sources on persistent agent memory" --top-k 3
+docker build -t maie5221-mas-sandbox:latest -f src/mas/sandbox/Dockerfile .
+docker build -t maie5221-agent2-sandbox:latest -f agent2_day1_day2/Dockerfile .
+python scripts/run_searcher.py --task agent2_day1_day2/examples/research_task.json --backend docker
+python scripts/run_searcher.py --query "Find sources on persistent agent memory" --top-k 3 --backend docker
 ```
+
+容器仅执行搜索和正文读取，LLM 调用留在 host；Docker 失败不自动回退。只有显式 `--backend local` 才使用可信本地调试模式；它没有容器隔离。`--data-root` 指定 runtime 数据根目录。`python -m agent2` 的独立入口仍直接在 host 执行。
 
 固定搜索示例，不访问网络：
 
@@ -89,20 +93,47 @@ for finding in result["evidence_summary"]:
 
 完整请求、返回结构及错误说明见 [接口说明](docs/INTERFACE.md)，团队调用方式见 [接入说明](docs/INTEGRATION.md)。
 
+## Day 7：检索历史
+
+默认团队 Searcher 使用自己工作区中的 `memory/agent2_history.json`。独立 `ResearchAgent()` 默认不持久化；需要时显式传入：
+
+```python
+from agent2.history import HistoryStore
+from agent2.research import ResearchAgent
+
+history = HistoryStore("data/agent2_private/memory")
+result = ResearchAgent(history=history).run({"query": "persistent agent memory", "top_k": 3})
+print(history.metrics())
+```
+
+历史默认保留 100 条尝试，记录查询、生成词、状态、来源数量、执行时间和域名结果。只保存来源 origin，不保存页面正文、URL 路径和查询参数；可识别的查询凭据会脱敏，但任务中仍不应放密钥。
+
+后续检索使用最近 30 天、最多 20 条相似非 mock 记录，参考每个域名最近 3 次可读性结果，在相同词面相关性的候选之间调整顺序。它不替代相关性排序，不保证事实正确，也不永久屏蔽失败站点。损坏历史保留原文件并返回安全告警，不抹掉已经取得的证据。
+
+离线复现实验在仓库根目录运行：
+
+```bash
+python scripts/evaluate_searcher_memory.py
+```
+
+实验使用临时历史、新建实例重读 JSON，展示候选顺序变化及部分成功。模型、页面和时间均是固定模拟值，不访问网络；输出标记 `is_fixture=true`、`timing_type=simulated`，不证明真实检索质量或延迟改善。
+
+## Day 8：异常恢复与隔离
+
+`RetrievalAgent` 默认 `page_retries=1`、`total_timeout=60`。重试只针对超时、DNS 错误和 HTTP 500/502/503/504；403/429、证书校验失败、私网地址等不重试。单个坏站点不终止其他候选，已得到正文时可返回 `partial_success`。
+
+host 的总预算是软调度截止时间，不能强制终止系统 DNS。团队 Docker worker 另有执行硬超时，超时清理整个容器，不在 host 重跑。文件空间、镜像构建和真实验收见 [沙箱说明](../docs/AGENT2_SANDBOX.md)。
+
 ## 测试和限制
 
 在仓库根目录运行：
 
 ```bash
-python -m pytest -q
+python -m pytest -q -rs
 ```
 
-本次完整测试结果：**228 passed、3 skipped，197 个 subtests 通过**，耗时约 19.37 秒。3 个跳过项均为未启用的真实 Docker 测试（2 项 coder、1 项 integration），不是已通过的容器验收。完整输出见 [测试日志](evidence/day5_day6_tests.txt)。wheel 构建通过，已核对包内包含 Agent2 研究模块与 `mas` 委派模块；依赖版本和无密钥 CLI 检查见 [验证记录](evidence/day5_day6_verification.json)。
+Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。测试同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`，覆盖历史持久化与读取、失败恢复、隔离边界及现有 CAMEL 接口。完整输出见 [测试日志](evidence/day7_day8_tests.txt)。[离线记忆实验](evidence/day7_day8_memory_demo.json) 的 `demonstration_passed=true`，页面、模型与耗时仍为模拟值。Day 5–6 的验证记录保留为历史快照。
 
-测试配置会同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`。离线测试使用固定模型/网页响应，覆盖查询生成、引用检查、失败状态、委派、真实 CAMEL `SingleAgentWorker` 接口以及 `step` / `astep` / `clone`。真实网络或模型质量不在这些测试的证明范围内。
+当前环境没有 Docker CLI/socket，也没有 DeepSeek/HKGAI 密钥，真实容器和真实模型尚未验收。此前页面读取的 DNS 问题见 [Day 3–4 联网尝试](evidence/day3_day4_live_attempt.json)。离线测试与 mock 容器测试不证明真实网络或模型质量。
 
-本次环境未配置 DeepSeek/HKGAI 密钥，因此未完成真实模型调用。此前真实搜索能返回候选，但正文读取遇到 `DNS_ERROR`；记录仍保存在 [Day 3–4 联网尝试](evidence/day3_day4_live_attempt.json)。
-
-网页读取是宿主进程中的受限 HTTP(S) 请求，不是 Docker 容器内执行。网页内容不可信，不会执行页面中的代码、命令或工具请求。CAMEL 适配会记录真实成功/失败 episode，但完整 memory/evolution 和最终课程评测仍待后续完成。
-
-当前状态见 [Day 5–6 说明](docs/DAY5_DAY6_STATUS.md)。Day 1–2、Day 3–4 的状态文件和验证记录保留为历史快照。Day 5、Day 6 是原计划的阶段名称，本次实现日期为 2026-11-07。
+当前状态见 [Day 7–8 说明](docs/DAY7_DAY8_STATUS.md)。Day 7、Day 8 是原计划的阶段名称，本轮实现日期为 2026-11-08。
