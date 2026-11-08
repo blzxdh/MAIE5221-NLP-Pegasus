@@ -1,0 +1,70 @@
+{
+  "checked_at_utc": "2026-11-08T04:10:24.039685+00:00",
+  "plan_stages": "Day 7-8",
+  "implementation_date": "2026-11-08",
+  "python": "3.12.14",
+  "dependencies": {
+    "camel-ai": "0.2.90",
+    "mcp": "1.30.0",
+    "ddgs": "9.16.1",
+    "beautifulsoup4": "4.15.0",
+    "pytest": "9.2.0",
+    "docker": "7.2.0"
+  },
+  "tests": {
+    "passed": 341,
+    "skipped": 6,
+    "subtests_passed": 197,
+    "duration_s": 19.43,
+    "log": "day7_day8_tests.txt",
+    "skips": "Real Docker opt-in tests; not counted as successful container validation."
+  },
+  "memory_demo": {
+    "file": "day7_day8_memory_demo.json",
+    "is_fixture": true,
+    "demonstration_passed": true,
+    "real_network_calls": 0,
+    "real_model_calls": 0,
+    "timing": "simulated"
+  },
+  "docker": {
+    "cli_available": false,
+    "socket_available": false,
+    "real_worker_tests": "not_run",
+    "missing_engine_attempt": {
+      "url": "https://example.org",
+      "final_url": "",
+      "status": "error",
+      "title": "",
+      "text": "",
+      "truncated": false,
+      "error": {
+        "code": "SANDBOX_UNAVAILABLE",
+        "message": "Search sandbox could not run; no host fallback was used."
+      }
+    },
+    "host_fallback": false
+  },
+  "live_llm": {
+    "status": "not_run",
+    "reason": "No DeepSeek/HKGAI API key configured."
+  },
+  "wheel": {
+    "filename": "maie5221_mas-0.1.0-py3-none-any.whl",
+    "sha256": "5b816f866f342da2d8a5df2884586a2e84c92790316b663f891b90d6eea5def4",
+    "included_modules": {
+      "agent2/history.py": true,
+      "agent2/worker.py": true,
+      "agent2/research.py": true,
+      "mas/tools/search_sandbox.py": true,
+      "mas/agents/searcher.py": true
+    },
+    "scope": "Build and module presence only; repository configs remain required for the team runtime."
+  },
+  "upstream": {
+    "source_commit": "9e27247800aa53ff54b3deab2741af7d1fa70ac6",
+    "source_sync": true,
+    "ancestry_merged": false,
+    "note": "Source files synchronized without merging commit ancestry. Existing PR 4 remains draft."
+  }
+}
