@@ -136,7 +136,9 @@ host 的总预算是软调度截止时间，不能强制终止系统 DNS。团�
 python -m pytest -q -rs
 ```
 
-本轮修复后的全仓离线回归：**404 passed、6 skipped，287 个 subtests 通过**，耗时 20.89 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。该结果来自开发执行环境；最终补丁后的 Windows 全仓回归尚未取得输出。验证出处与限制见 [本轮记录](evidence/windows_deepseek_validation.json)。
+同步 `main` 后的最新全仓离线回归：**449 passed、6 skipped，287 个 subtests 通过**，耗时 21.14 秒。验证源码以合并提交 [`599056e`](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/commit/599056eac1be48eeaf90467181942f55eff4f6ab) 为依据，包含最新公共 memory 源码及测试；公共 memory 与 Agent2 的兼容回归通过。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。该结果来自开发执行环境；最终补丁后的 Windows 全仓回归和同步 `main` 后的 Windows 联网重跑尚未取得输出。验证出处与限制见 [本轮记录](evidence/windows_deepseek_validation.json)。
+
+合并 `main` 前，本轮修复后的离线回归为 **404 passed、6 skipped，287 个 subtests 通过**，耗时 20.89 秒，保留为历史结果。
 
 历史 Day 7–8 全仓回归为 **341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。测试同时收集团队 `tests/` 和 `agent2_day1_day2/tests/`，覆盖历史持久化与读取、失败恢复、隔离边界及现有 CAMEL 接口。完整输出见 [历史测试日志](evidence/day7_day8_tests.txt)。[离线记忆实验](evidence/day7_day8_memory_demo.json) 的 `demonstration_passed=true`，页面、模型与耗时仍为模拟值。Day 1–8 的阶段记录保留为历史快照。
 
