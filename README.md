@@ -23,6 +23,7 @@ python -m pytest                                      # 离线测试，不需要
 python scripts/smoke_deepseek.py                      # 配置 API key 后验证工具调用
 mas stats                                             # 查看各 agent 的记忆统计
 mas run "搜索 Python 3.13 新特性并整理成 md"            # 端到端（Planner 完成后可用）
+mas filer "把会议纪要整理成 notes/summary.md"           # 单独跑 Agent 4，不需要 Planner
 ```
 
 ## 执行后端

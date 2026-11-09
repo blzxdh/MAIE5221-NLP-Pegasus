@@ -4,7 +4,7 @@
 
 `FilerAgent` 继承 `MasAgent`，`step()` / `astep()` 会自动完成"检索经验 → 调用模型 → 记录 episode"，因此工具层不写记忆、不写日志文件。
 
-> Agent 2（Searcher）在 `main` 上已有独立检索实现（`agent2_day1_day2/` 包，见 [AGENT2.md](AGENT2.md)），本分支只负责 Agent 4。旧的 `searcher.py` / `search_tools.py` 实现已被 main 版本取代。
+> Agent 2（Searcher）由独立检索实现负责（`agent2_day1_day2/` 包，见 [AGENT2.md](AGENT2.md)），本文档只覆盖 Agent 4。
 
 ## 负责范围
 
@@ -12,7 +12,8 @@
 |---|---|
 | `src/mas/tools/file_tools.py` | `read_file` / `write_file` / `edit_file` / `delete_file` / `list_files` |
 | `src/mas/agents/filer.py` | Filer 提示词、`FilerAgent.judge_success`、`build_filer` |
-| `tests/test_file_tools.py`、`tests/test_filer_agent.py` | 离线测试 |
+| `src/mas/main.py` | `mas filer` 独立入口（`cmd_filer`） |
+| `tests/test_file_tools.py`、`tests/test_filer_agent.py`、`tests/test_filer_cli.py` | 离线测试 |
 | `docs/AGENT4.md` | 本文档 |
 
 ## 工具接口
@@ -50,6 +51,20 @@ Filer 的失败条件：
 
 工具证据来自 `MasAgent.tool_results()`（统一归一化 CAMEL 的 `tool_calls`，兼容 dict 与 `ToolCallingRecord`），不是回答文本。
 
+## 独立运行
+
+不经过 Planner，直接跑 Agent 4（默认 Docker；本地调试可加 `--backend local`）：
+
+```powershell
+$env:PYTHONUTF8=1
+.\.venv\Scripts\python.exe -X utf8 -m mas.main filer "创建 notes/demo.md，内容为：第一条。"
+.\.venv\Scripts\python.exe -X utf8 -m mas.main filer "删除 notes/demo.md"     # 会先请求人类批准
+```
+
+- 输出是 JSON：`success` / `status` / `error` / `content` / `tools`；`success` 不是 `true` 时退出码为 1。
+- 删除会打印 `[审批] filer 请求执行 file_delete：notes/demo.md`，输入 `y` 才执行。
+- 跨 agent 演示仍然用 `mas run "……"`，那条路径走 Workforce + Planner。
+
 ## 沙箱与隔离
 
 Filer 只读写自己的 `data/workspaces/filer/`，`configs/agents.yaml` 里保持 `needs_sandbox: true`：与其他需要执行环境的 agent 一样，CLI 会为它准备独立容器并只挂载自己的工作区；文件工具通过挂载的同一工作区读写，`Workspace.resolve()` 负责路径边界，`Policy` 负责删除审批。filer 本身不执行命令，容器主要是与团队其他 agent 一致的隔离边界。
@@ -83,14 +98,30 @@ Filer 只读写自己的 `data/workspaces/filer/`，`configs/agents.yaml` 里保
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-.\.venv\Scripts\python.exe -m pytest tests/test_file_tools.py tests/test_filer_agent.py -q
+.\.venv\Scripts\python.exe -m pytest tests/test_file_tools.py tests/test_filer_agent.py tests/test_filer_cli.py -q
 ```
 
-测试全部离线：文件操作使用 `tmp_path` 工作区，agent 用 CAMEL `StubModel`。不需要 API key、网络或 Docker。
+测试全部离线：文件操作使用 `tmp_path` 工作区，agent 用 CAMEL `StubModel`，CLI 用假 runtime / 假 agent。不需要 API key、网络或 Docker。
 
 ## 端到端验证记录
 
-（2026-11-05 / 06，HKGAI `t2_hkgai-v3_fp8_1m_e7`；当时 searcher 还是本分支的旧实现，现已由 main 的独立检索包取代。）
+### 2026-11-09（合并进 main 后复验，Docker + HKGAI `t2_hkgai-v3_fp8_1m_e7`）
+
+镜像：`maie5221-mas-sandbox:latest`（filer 使用）、`maie5221-agent2-sandbox:latest`（searcher 使用）。
+
+| # | 命令 | 结果 |
+|---|---|---|
+| 1 | `mas filer "创建 notes/agent4_cli.md…"` | success=true；`write_file` + `read_file`，文件 17 B |
+| 2 | `mas filer "把内容改成：第二版内容"` | success=true；`edit_file` + `read_file`；`.backup/notes/agent4_cli.md` 保留旧版 28 B |
+| 3 | `mas filer "删除 notes/agent4_cli.md"`（stdin 输入 `y`） | 先打印 `[审批] filer 请求执行 file_delete：notes/agent4_cli.md`；批准后 `delete_file` + `list_files`，文件消失、备份保留 17 B |
+| 4 | `mas run "把这句话写入 notes/workforce_demo.md…"` | Planner 直接派给 filer；`notes/workforce_demo.md`（42 B）生成，`TaskState.DONE`，quality score 95 |
+| 5 | `mas run` s-001（检索 + 写文件） | ❌ 未通过：searcher 返回 `HTTP_ERROR`，重试时模型调用报 `RuntimeError: Event loop is closed`，Workforce 在 filer 执行前终止。与 Agent 4 无关，属 Agent 2 / 网络侧问题 |
+
+说明：独立入口输出里的 `tools[].ok` 为 `null`，是因为文件工具按模板约定返回字符串，`ToolResult` 无法从中提取机器可验证的成功标志；filer 的成败由"调用了哪个工具 + 回答是否自相矛盾"判定（见上一节）。
+
+### 2026-11-05 / 06（旧版 searcher 时期）
+
+HKGAI `t2_hkgai-v3_fp8_1m_e7`；当时 searcher 还是旧实现，已由独立检索包取代，仅作历史记录。
 
 用 `eval_tasks/sample_tasks.jsonl` 的 s-001 跑 `mas run`：
 
@@ -118,3 +149,5 @@ $env:PYTHONUTF8=1
 - 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
 - `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；换模型后建议重跑 s-001 复核。
 - Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。
+- s-001 这种"检索 + 写文件"的任务会被 Agent 2 的检索/网络问题提前终止（2026-11-09 复验时 searcher 返回 `HTTP_ERROR`、重试报 `Event loop is closed`），只验证 filer 时用纯文件任务更稳定。
+- Workforce 派给 filer 的子任务没有把 Planner 的 `task_id` 传下来（episode 里的 `task_id` 是基类新生成的，`parent_id` 为 `null`）；跨 agent 关联目前只能靠时间或内容。要打通需要 Planner 侧给 worker 设置 `current_task_id`。
