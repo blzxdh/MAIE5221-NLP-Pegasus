@@ -32,6 +32,7 @@ mas filer "把会议纪要整理成 notes/summary.md"           # 单独跑 Agen
 
 ```bash
 docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
+docker build -t maie5221-agent2-sandbox:latest -f agent2_day1_day2/Dockerfile .
 mas run "任务描述" --backend docker
 mas eval eval_tasks/sample_tasks.jsonl --backend docker
 mas coder "任务描述" --backend docker

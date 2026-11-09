@@ -12,7 +12,7 @@ SYSTEM = (
     "规则：\n"
     "1. 只能在自己的工作区内操作 .md / .txt 文件，所有路径都用相对路径，例如 notes/plan.md。\n"
     "2. 凡是涉及写文件，必须真正调用 write_file / edit_file / delete_file，再用 list_files 或 read_file 核对；"
-    "即使任务只要求你输出文件内容，也要先把内容写进指定路径，再回答。\n"
+    "读取或列目录任务应调用 read_file / list_files 核对实际内容。\n"
     "3. 典型流程：read_file（如需了解原文）→ write_file/edit_file → list_files 或 read_file 核对 → 用一句话汇报结果。\n"
     "4. 覆盖或编辑前先确认原文；不要凭空编造文件内容。\n"
     "5. 删除文件前先用一句话说明理由；系统会请求人类批准，被拒绝时如实告知用户，不要重复尝试。\n"
@@ -21,8 +21,9 @@ SYSTEM = (
 
 #: Workforce 会用「只返回 JSON」的包装消息，模型容易直接作答，这里补一句强制要求
 NUDGE = (
-    "\n\n[执行要求] 本任务必须调用文件工具（write_file / edit_file / delete_file）真正改动工作区里的文件，"
+    "\n\n[执行要求] 涉及文件变更时，必须调用 write_file / edit_file / delete_file 真正改动文件，"
     "并用 list_files / read_file 核对；只输出文件内容、或只声称“已创建”都不算完成。"
+    "读取或列目录任务调用 read_file / list_files，依据工具的实际结果回答。"
 )
 
 #: 这些词说明回答在声称一次文件变更，必须有对应的工具调用佐证
@@ -61,13 +62,13 @@ class FilerAgent(MasAgent):
     def judge_success(self, response, exc):
         """基类负责异常 / 无响应 / 工具返回 ERROR 的客观失败，本类再补"有没有真的改文件"。
 
-        基类在缺少 result_validator 时返回 None（结果未验证）；filer 自己的验收标准是
-        "有写工具调用 + 没有谎称完成"，因此这里把 None 视为"可以按本类规则判定"。
+        自定义 result_validator 优先；默认至少需要真实文件工具调用。
+        缺少证据且无法判断任务意图时保留未验证状态。
         """
         base_ok, result, error = super().judge_success(response, exc)
         text = result or ""
-        if base_ok is False:
-            return False, text, error
+        if base_ok is not None:
+            return base_ok, text, error
         if "ERROR:" in text:
             return False, text, "工具执行失败（回答中出现 ERROR）"
         used = self._used_mutation_tools(response)
@@ -75,6 +76,8 @@ class FilerAgent(MasAgent):
             return False, text, "声称完成了文件操作，但本轮没有调用写操作工具"
         if not used and self._looks_like_write_task():
             return False, text, "任务要求改动文件，但本轮没有调用任何写操作工具"
+        if not any(item["tool"] in DocFileTools.TOOL_METHODS for item in self.tool_results(response)):
+            return None, text, "缺少文件工具执行证据，结果未验证"
         return True, text, None
 
     def _used_mutation_tools(self, response) -> set[str]:

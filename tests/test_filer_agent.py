@@ -20,7 +20,7 @@ def reply(text: str, tool_calls: list | None = None) -> ChatAgentResponse:
     )
 
 
-def tool_call(name: str, result: str = "ok") -> SimpleNamespace:
+def tool_call(name: str, result: str | list = "ok") -> SimpleNamespace:
     return SimpleNamespace(tool_name=name, args={}, result=result)
 
 
@@ -55,7 +55,8 @@ def test_system_prompt_states_the_rules():
         ("文件已创建", [], False),                        # 只口头报成功，没有工具证据
         ("已创建 a.md", [tool_call("read_file")], False),  # 调了工具，但不是写操作
         ("完成。ERROR: 文件不存在：a.md", [tool_call("read_file")], False),
-        ("这个目录里有 a.md 和 b.md", [], True),           # 没有声称变更，不要求工具证据
+        ("这个目录里有 a.md 和 b.md", [], None),           # 缺少文件工具证据，保留未验证
+        ("这个目录里有 a.md", [tool_call("list_files", result=["a.md"])], True),
         # 工具本身失败：基类按真实工具结果判失败，不再看模型怎么说
         ("已写入 a.md", [tool_call("write_file", result="ERROR: 磁盘已满")], False),
     ],
@@ -64,7 +65,7 @@ def test_filer_judge(filer, text, calls, success):
     ok, result, error = filer.judge_success(reply(text, calls), None)
     assert ok is success
     assert result == text
-    assert (error is None) is success
+    assert (error is None) is (success is True)
 
 
 def test_filer_rejects_claim_without_evidence(filer):
@@ -87,10 +88,10 @@ def test_filer_accepts_write_task_with_tool_call(filer):
     assert ok is True and error is None
 
 
-def test_filer_read_only_task_needs_no_tool_call(filer):
+def test_filer_read_only_task_without_evidence_is_unverified(filer):
     filer._request_text = "这个目录里有哪些文件？"
     ok, _, error = filer.judge_success(reply("目前工作区是空的"), None)
-    assert ok is True and error is None
+    assert ok is None and "未验证" in error
 
 
 def test_filer_before_records_request_text(filer):
@@ -98,10 +99,79 @@ def test_filer_before_records_request_text(filer):
     assert "notes/a.md" in filer._request_text
 
 
-def test_filer_step_records_episode(filer):
-    filer.step("把会议纪要整理成 notes/summary.md")
+def test_filer_step_without_artifact_stays_unverified(filer):
+    response = filer.step("把会议纪要整理成 notes/summary.md")
     episode = filer.runtime.memory.list_episodes()[-1]
-    assert episode.success is True
+    assert episode.success is None
+    assert episode.status == "unverified"
+    assert not filer.runtime.workspace.exists("notes/summary.md")
+    assert response.info["task_outcome"]["success"] is None
+    assert filer.runtime.memory.stats()["unverified_episodes"] == 1
+
+
+def test_unknown_tool_does_not_verify_file_task(filer):
+    ok, _, error = filer.judge_success(reply("完成", [tool_call("unrelated_tool")]), None)
+    assert ok is None and "未验证" in error
+
+
+def test_explicit_validator_can_accept_text_only_task(filer):
+    filer.result_validator = lambda response: response.msgs[0].content == "符合要求"
+    ok, _, error = filer.judge_success(reply("符合要求"), None)
+    assert ok is True and error is None
+
+
+def test_unverified_file_task_is_failed_for_workforce(filer):
+    from camel.societies.workforce.utils import TaskResult
+
+    response = filer.step("把会议纪要整理成 notes/summary.md", response_format=TaskResult)
+    assert response.msg.parsed.failed is True
+    assert response.info["task_outcome"]["status"] == "unverified"
+
+
+def test_real_tool_loop_preserves_file_operations_memory_and_clones(filer):
+    import asyncio
+
+    from camel.societies.workforce.utils import TaskResult
+    from scripts.smoke_coder import ScriptedCoderModel
+
+    class FileModel(ScriptedCoderModel):
+        def _run(self, messages, response_format=None, tools=None):
+            response = super()._run(messages, response_format, tools)
+            message = response.choices[0].message
+            if not message.tool_calls:
+                message.content = '{"content":"file operation completed","failed":false}'
+            return response
+
+    model = FileModel([
+        ("write_file", {"path": "notes/a.md", "content": "first"}),
+        ("read_file", {"path": "notes/a.md"}),
+        None,
+        ("edit_file", {"path": "notes/a.md", "old": "first", "new": "second"}),
+        ("read_file", {"path": "notes/a.md"}),
+        None,
+        ("delete_file", {"path": "notes/a.md"}),
+        None,
+    ])
+    runtime = filer.runtime
+    runtime.policy.approval_fn = lambda action: True
+    agent = build_filer(runtime, model=model)
+    created = agent.step("创建 notes/a.md", response_format=TaskResult)
+    assert created.info["task_outcome"]["success"] is True
+    assert not created.msg.parsed.failed
+    assert runtime.workspace.read_text("notes/a.md") == "first"
+
+    clone = agent.clone(with_memory=True)
+    edited = asyncio.run(clone.astep("修改 notes/a.md", response_format=TaskResult))
+    assert edited.info["task_outcome"]["success"] is True
+    assert runtime.workspace.read_text("notes/a.md") == "second"
+    assert runtime.workspace.read_text(".backup/notes/a.md") == "first"
+
+    deleted = clone.step("删除 notes/a.md", response_format=TaskResult)
+    assert deleted.info["task_outcome"]["success"] is True
+    assert not runtime.workspace.exists("notes/a.md")
+    assert runtime.workspace.read_text(".backup/notes/a.md") == "second"
+    assert runtime.memory.stats()["verified_episodes"] == 3
+    assert runtime.memory.chat_path.exists()
 
 
 def test_filer_step_records_failure(filer):

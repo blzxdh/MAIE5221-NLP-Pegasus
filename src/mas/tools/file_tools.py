@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import tempfile
 
 from ..config import ALLOWED_DOC_SUFFIXES
 from ..core.toolkit import MasToolkit
@@ -45,11 +46,9 @@ class DocFileTools(MasToolkit):
         读回备份仍然允许（read_file 不调用本方法），这是文档里约定的恢复方式。
         """
         target = self.rt.workspace.resolve(path)
-        backup_root = self.rt.workspace.resolve(BACKUP_DIR)
-        # normcase：Windows 上 .BACKUP/ 与 .backup/ 是同一个目录，大小写不能绕过
-        target_s = os.path.normcase(str(target))
-        backup_s = os.path.normcase(str(backup_root))
-        if target_s == backup_s or target_s.startswith(backup_s + os.sep):
+        relative = target.relative_to(self.rt.workspace.root)
+        # 所有平台统一保留该目录名，兼容 macOS / Windows 的大小写不敏感卷。
+        if relative.parts and relative.parts[0].casefold() == BACKUP_DIR.casefold():
             raise SandboxViolation(f"{BACKUP_DIR}/ 是自动备份目录，不允许写入、修改或删除：{path}")
 
     def _err(self, e: BaseException) -> str:
@@ -61,13 +60,18 @@ class DocFileTools(MasToolkit):
         """先写同目录临时文件再 os.replace，中途中断不会留下半截文档。"""
         target = self.rt.workspace.resolve(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f".{target.name}.tmp")
+        # 独占创建随机临时文件，避免跟随已有链接，也避免并发写入共用临时文件。
+        temporary = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent,
+            prefix=".mas-write-", suffix=".tmp", delete=False,
+        )
+        tmp = Path(temporary.name)
         try:
-            tmp.write_text(content, encoding="utf-8")
+            with temporary as stream:
+                stream.write(content)
             os.replace(tmp, target)
         finally:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
 
     def _backup(self, path: str) -> str | None:
         """把现有内容复制到 .backup/ 下，返回备份的相对路径；文件不存在时返回 None。"""
@@ -76,7 +80,7 @@ class DocFileTools(MasToolkit):
             return None
         rel = source.relative_to(self.rt.workspace.root).as_posix()
         dest = f"{BACKUP_DIR}/{rel}"
-        self.rt.workspace.write_text(dest, source.read_text(encoding="utf-8"))
+        self._atomic_write(dest, source.read_text(encoding="utf-8"))
         return dest
 
     def read_file(self, path: str, max_chars: int = DEFAULT_READ_CHARS) -> str:
@@ -177,10 +181,11 @@ class DocFileTools(MasToolkit):
         try:
             entries = self.rt.workspace.list_dir(path)
             # Workspace.list_dir 在 Windows 上返回反斜杠，统一成正斜杠给模型看
-            return [
-                entry.replace("\\", "/")
-                for entry in entries
-                if not entry.replace("\\", "/").startswith(f"{BACKUP_DIR}/")
-            ]
+            visible = []
+            for entry in entries:
+                entry = entry.replace("\\", "/")
+                if entry.split("/", 1)[0].casefold() != BACKUP_DIR.casefold():
+                    visible.append(entry)
+            return visible
         except Exception as e:
             return [self._err(e)]

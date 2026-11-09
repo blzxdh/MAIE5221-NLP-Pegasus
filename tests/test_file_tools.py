@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+import threading
 
 import pytest
 
@@ -148,6 +150,63 @@ def test_backup_guard_cannot_be_bypassed_by_case(tools):
     _, t = tools
     t.write_file("a.md", "v1")
     t.write_file("a.md", "v2")
-    if os.name == "nt":  # Windows 路径不区分大小写，.BACKUP/ 就是 .backup/
-        assert t.write_file(".BACKUP/a.md", "x").startswith("ERROR:")
-        assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"
+    assert t.write_file(".BACKUP/a.md", "x").startswith("ERROR:")
+    assert t.edit_file(".BACKUP/a.md", "v1", "x").startswith("ERROR:")
+    assert t.delete_file(".BACKUP/a.md").startswith("ERROR:")
+    assert t.write_file(".BaCkUp/new.md", "x").startswith("ERROR:")
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "v1"
+
+
+def test_atomic_write_ignores_preexisting_temporary_symlink(tools, tmp_path):
+    rt, t = tools
+    outside = tmp_path / "outside.md"
+    outside.write_text("private", encoding="utf-8")
+    link = rt.workspace.root / ".a.md.tmp"
+    try:
+        link.symlink_to(outside)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account cannot create symbolic links")
+        raise
+
+    assert t.write_file("a.md", "new document").startswith("已创建")
+    assert t.read_file("a.md") == "new document"
+    assert outside.read_text(encoding="utf-8") == "private"
+    assert link.is_symlink()
+    assert not (rt.workspace.root / "a.md").is_symlink()
+
+
+def test_atomic_write_failure_preserves_document_and_backup(tools, monkeypatch):
+    rt, t = tools
+    t.write_file("a.md", "original")
+    replace = os.replace
+
+    def fail_document_write(source, destination):
+        if destination == rt.workspace.root / "a.md":
+            raise OSError("simulated replace failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_document_write)
+    assert t.write_file("a.md", "replacement").startswith("ERROR:")
+    assert t.read_file("a.md") == "original"
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "original"
+    assert not list(rt.workspace.root.rglob("*.tmp"))
+
+
+def test_atomic_writes_use_independent_temporary_files(tools, monkeypatch):
+    rt, t = tools
+    barrier = threading.Barrier(2, timeout=5)
+    replace = os.replace
+
+    def concurrent_replace(source, destination):
+        if destination == rt.workspace.root / "a.md":
+            barrier.wait()
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", concurrent_replace)
+    contents = ["first" * 1000, "second" * 1000]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda content: t.write_file("a.md", content), contents))
+    assert all(not result.startswith("ERROR:") for result in results)
+    assert t.read_file("a.md", max_chars=0) in contents
+    assert not list(rt.workspace.root.rglob("*.tmp"))
