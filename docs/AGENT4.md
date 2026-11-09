@@ -31,8 +31,8 @@ list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列
 - 所有路径经 `Workspace.resolve()`，拒绝绝对路径、`../` 和符号链接逃逸。
 - 单文档上限 `MAX_DOC_BYTES = 1_000_000` 字节。
 - 读文件默认最多返回 `DEFAULT_READ_CHARS = 4000` 字符：1 MB 文档约 25 万 token，整份塞进上下文会直接挤爆窗口。截断时在末尾标注全文长度，需要全文时显式传 `max_chars=0`。
-- `.backup/` 只读：`write_file` / `edit_file` / `delete_file` 都拒绝目标位于 `.backup/` 下（`notes/../.backup/...` 也会在 `resolve()` 之后被拦住），只有 `read_file` 能读回备份。
-- 写入先落到同目录的 `.<name>.tmp` 再 `os.replace`，进程中断不会留下半截文档。
+- `.backup/` 是保留目录，各平台统一按大小写折叠后的名称保护。`write_file` / `edit_file` / `delete_file` 拒绝 `.backup/`、`.BACKUP/` 等路径，也会检查解析后的符号链接目标。`read_file` 可读回备份。
+- 正文和备份都先写入同目录中独占创建的随机临时文件，再通过 `os.replace` 替换目标。并发写入使用各自的临时文件。写入或替换发生异常时清理本次临时文件，原目标保留。
 - 错误字符串把宿主机绝对路径换成相对路径（`ERROR: 文件不存在：notes/a.md`），不把本机目录结构喂给模型。
 - 备份目录结构与被备份文件一致：`notes/a.md` → `.backup/notes/a.md`，同名文件只保留最近一次备份，可用 `read_file(".backup/notes/a.md")` 读回。
 - 删除是危险操作：没有 `approval_fn` 时 `Policy` 默认拒绝，文件保持原样。
@@ -42,13 +42,15 @@ list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列
 
 `FilerAgent.judge_success` 先取基类结论：异常、没有完整响应、任一工具返回 `ERROR:`（`ToolResult.ok is False`）都直接判失败；基类在缺少 `result_validator` 时返回 `None`（未验证），filer 再按自己的规则给结论。
 
-Filer 的失败条件：
+默认验收检查以下失败条件。
 
 - 回答里出现 `ERROR:`；
 - 回答声称"已创建 / 已写入 / 已删除…"，但本轮没有调用 `write_file` / `edit_file` / `delete_file`；
 - 任务文本要求改动文件（写类动词 + `.md` / `.txt` / 文件等线索），但本轮没有任何写操作调用。
 
-工具证据来自 `MasAgent.tool_results()`（统一归一化 CAMEL 的 `tool_calls`，兼容 dict 与 `ToolCallingRecord`），不是回答文本。
+缺少实际文件工具调用、且无法确定任务是否要求变更时，结果记录为 `unverified`。该状态进入 Workforce 后会触发失败处理，经历统计会单独计数。读取和列目录同样需要文件工具证据。可传入公共基类的 `result_validator`，检查任务要求的目标路径、内容等业务条件。
+
+工具证据通过 `MasAgent.tool_results()` 从 CAMEL 的 `tool_calls` 提取，兼容 dict 与 `ToolCallingRecord`。默认验收覆盖工具执行证据，具体内容要求由业务验收函数检查。
 
 ## 沙箱与隔离
 

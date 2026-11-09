@@ -31,6 +31,7 @@ mas run "搜索 Python 3.13 新特性并整理成 md"            # 端到端（P
 
 ```bash
 docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
+docker build -t maie5221-agent2-sandbox:latest -f agent2_day1_day2/Dockerfile .
 mas run "任务描述" --backend docker
 mas eval eval_tasks/sample_tasks.jsonl --backend docker
 mas coder "任务描述" --backend docker
