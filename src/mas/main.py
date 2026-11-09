@@ -5,6 +5,7 @@
     mas stats                         查看各 agent 记忆统计
     mas chat                          交互模式（@agent 私聊，不带 @ 为群聊）
     mas run "高层任务"                 执行一个任务
+    mas filer "文件任务"               独立运行 Agent 4（不经过 Planner）
     mas eval eval_tasks/sample_tasks.jsonl
 """
 from __future__ import annotations
@@ -83,6 +84,32 @@ def cmd_eval(args) -> None:
         print(json.dumps(run_eval(load_tasks(args.tasks), run_fn), ensure_ascii=False, indent=2))
 
 
+def cmd_filer(args) -> None:
+    """Agent 4 独立入口，不创建 Planner / 其他 worker。"""
+    from .agents.filer import build_filer
+    from .core import AgentRuntime
+    from .orchestration.hitl import console_approval
+
+    with AgentRuntime("filer", approval_fn=console_approval, backend=args.backend) as runtime:
+        _ = runtime.executor
+        agent = build_filer(runtime)
+        response = agent.step(args.task)
+        outcome = (response.info or {}).get("task_outcome") or {}
+        payload = {
+            "success": outcome.get("success"),
+            "status": outcome.get("status"),
+            "error": outcome.get("error"),
+            "content": response.msgs[0].content if response.msgs else "",
+            "tools": [
+                {"tool": item["tool"], "ok": item["ok"]}
+                for item in agent.tool_results(response)
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        if outcome.get("success") is not True:
+            raise SystemExit(1)
+
+
 def cmd_coder(args) -> None:
     """Agent 3 独立入口，不创建 Planner / 其他 worker。"""
     from .agents.coder import build_coder
@@ -118,7 +145,10 @@ def main() -> None:
     c.add_argument("--test-path", default="tests")
     c.add_argument("--max-rounds", type=int, default=3)
     c.set_defaults(fn=cmd_coder)
-    for command in (r, e, c):
+    f = sub.add_parser("filer", help="独立运行 Agent 4（无需其他 agent）")
+    f.add_argument("task")
+    f.set_defaults(fn=cmd_filer)
+    for command in (r, e, c, f):
         command.add_argument("--backend", choices=("docker", "local"), default="docker",
                              help="默认 docker；local 仅供可信代码调试，没有文件系统或网络隔离")
     args = p.parse_args()
