@@ -85,10 +85,43 @@ def _format_research(result: dict) -> str:
              for item in result.get("evidence_summary") or []]
     lines += [f"[{s['source_id']}] {s.get('title', '')} {s.get('final_url') or s.get('url', '')}"
               for s in result.get("sources") or []]
-    errors = [e.get("message") or e.get("code") for e in result.get("errors") or [] if isinstance(e, dict)]
-    if errors and not lines:
-        lines = [f"错误：{'; '.join(map(str, errors))}"]
+    errors = []
+    for e in result.get("errors") or []:
+        if isinstance(e, dict):
+            item = ": ".join(str(v) for v in (e.get("code"), e.get("message")) if v)
+            if item and item not in errors:
+                errors.append(item)
+    if errors:
+        lines.append(f"[{result.get('status', 'error')}] " + "; ".join(errors[:5]))
     return "\n".join(lines) or json.dumps(result, ensure_ascii=False)[:2000]
+
+
+_SUBTASK_HEADER = re.compile(r"^--- Subtask (\S+) Result ---\s*$", re.M)
+
+
+def format_result_text(raw) -> str:
+    """把 worker 的 JSON 结果（含 Workforce 聚合的多段子任务结果）转成可读文本。"""
+    text = str(raw or "")
+    parts = _SUBTASK_HEADER.split(text)
+    if len(parts) > 1:
+        blocks = [parts[0].strip()] if parts[0].strip() else []
+        for sub_id, body in zip(parts[1::2], parts[2::2]):
+            blocks.append(f"【{sub_id}】\n{format_result_text(body.strip())}")
+        return "\n\n".join(blocks)
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError):
+        return text
+    if isinstance(payload, dict) and "content" in payload and "failed" in payload:
+        return format_result_text(payload["content"])
+    if isinstance(payload, dict):
+        if "evidence_summary" in payload or payload.get("schema_version"):
+            return _format_research(payload)
+        summary = payload.get("summary") or payload.get("content")
+        if summary:
+            error = payload.get("error")
+            return f"{summary}\n错误：{error}" if error and payload.get("success") is not True else str(summary)
+    return text
 
 
 def reply_text(response) -> tuple[str, bool | None]:
@@ -218,7 +251,7 @@ class ChatRouter:
             task = self._run_task(self.workforce, prompt, task_id)
             state = str(getattr(task, "state", ""))
             success = state.endswith("DONE") if state else None
-            content = str(getattr(task, "result", "") or f"任务结束，状态：{state}")
+            content = format_result_text(getattr(task, "result", "")) or f"任务结束，状态：{state}"
             subtasks = _subtask_rows(task, self.workforce)
         except Exception as error:
             content, success = f"{type(error).__name__}: {error}", False

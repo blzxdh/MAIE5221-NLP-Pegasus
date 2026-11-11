@@ -160,3 +160,24 @@ def test_chat_loop_runs_until_quit(tmp_path):
     text = "\n".join(out)
     assert "[私聊] filer" in text and "[群聊] planner" in text and "chat.jsonl" in text
     assert len(_log(tmp_path)) == 4
+
+
+def test_research_errors_show_codes():
+    research = {"status": "error", "evidence_summary": [], "sources": [],
+                "errors": [{"code": "HTTP_ERROR", "message": "A search candidate could not be retrieved."}]}
+    text, ok = reply_text(_response("{}", research_result=research))
+    assert ok is False and "HTTP_ERROR" in text and text.startswith("[error]")
+
+
+def test_group_result_with_subtask_json_is_readable(tmp_path):
+    from mas.orchestration.chat import format_result_text
+    research = json.dumps({"schema_version": "1.2", "status": "success",
+                           "evidence_summary": [{"statement": "3.13 有新 REPL", "citations": ["S1"]}],
+                           "sources": [{"source_id": "S1", "title": "What's New", "url": "https://docs.python.org/3.13/whatsnew/3.13.html"}],
+                           "errors": []}, ensure_ascii=False)
+    filer = json.dumps({"summary": "已写入 notes/py313.md", "success": True}, ensure_ascii=False)
+    raw = f"--- Subtask t-1.1 Result ---\n{research}\n\n--- Subtask t-1.2 Result ---\n{filer}"
+    text = format_result_text(raw)
+    assert "【t-1.1】" in text and "3.13 有新 REPL [S1]" in text and "docs.python.org" in text
+    assert "【t-1.2】\n已写入 notes/py313.md" in text and "schema_version" not in text
+    assert format_result_text("普通文本") == "普通文本"
