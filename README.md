@@ -24,7 +24,23 @@ python scripts/smoke_deepseek.py                      # 配置 API key 后验证
 mas stats                                             # 查看各 agent 的记忆统计
 mas run "搜索 Python 3.13 新特性并整理成 md"            # 端到端（Planner 完成后可用）
 mas filer "把会议纪要整理成 notes/summary.md"           # 单独跑 Agent 4，不需要 Planner
+mas chat                                              # 交互模式：@agent 私聊，不带 @ 为群聊
 ```
+
+## 私聊与群聊
+
+`mas chat` 进入交互模式，人类和四个 agent 在同一个会话里：
+
+| 输入 | 路由 | 说明 |
+|---|---|---|
+| `@filer 列出 notes 目录` | 私聊 | 直接调用该 agent，只使用它自己的对话记忆和沙箱 |
+| `@searcher @filer 自我介绍` | 多个私聊 | 分别发给每个被 @ 的 agent |
+| `查资料并整理成 md` | 群聊 | 交给 Planner（Workforce）拆解，分派给各 agent，回复里列出每个子任务由谁完成 |
+| `/agents`、`/history [n]`、`/help`、`/quit` | 命令 | 查看 agent、最近记录、帮助、退出 |
+
+- 群聊会带上最近 6 条群聊记录作为上下文；私聊内容不会进入群聊上下文，其他 agent 看不到。
+- 所有消息写入 `data/runs/<run_id>/chat.jsonl`，`channel` 为 `group` 或 `private:<agent>`，带 `task_id`、`success`、`duration_s`，群聊还记录子任务分配。
+- 危险操作仍会弹出人工审批；单条消息出错只返回错误，不会退出会话。
 
 ## 执行后端
 
