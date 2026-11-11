@@ -66,9 +66,12 @@ def cmd_run(args) -> None:
         print(f"\n[state] {task.state}\n[result]\n{task.result}")
 
 
-def cmd_chat(_args) -> None:
-    # TODO(B, 第 2 周)：用 orchestration.chat.ChatRouter 实现交互循环
-    raise SystemExit("chat 模式尚未实现（B 负责）")
+def cmd_chat(args) -> None:
+    from .orchestration.chat import ChatRouter, chat_loop
+    from .orchestration.hitl import console_approval
+
+    with _managed_system(console_approval, backend=args.backend) as (workers, wf):
+        chat_loop(ChatRouter(workers, wf))
 
 
 def cmd_eval(args) -> None:
@@ -132,7 +135,8 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="mas")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stats").set_defaults(fn=cmd_stats)
-    sub.add_parser("chat").set_defaults(fn=cmd_chat)
+    ch = sub.add_parser("chat", help="交互模式：@agent 私聊，不带 @ 为群聊")
+    ch.set_defaults(fn=cmd_chat)
     r = sub.add_parser("run")
     r.add_argument("task")
     r.set_defaults(fn=cmd_run)
@@ -148,7 +152,7 @@ def main() -> None:
     f = sub.add_parser("filer", help="独立运行 Agent 4（无需其他 agent）")
     f.add_argument("task")
     f.set_defaults(fn=cmd_filer)
-    for command in (r, e, c, f):
+    for command in (ch, r, e, c, f):
         command.add_argument("--backend", choices=("docker", "local"), default="docker",
                              help="默认 docker；local 仅供可信代码调试，没有文件系统或网络隔离")
     args = p.parse_args()
