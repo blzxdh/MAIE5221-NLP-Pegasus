@@ -4,13 +4,37 @@
 参考：CAMEL camel/toolkits/message_agent_toolkit.py 的 AgentCommunicationToolkit
       （register_agent / send_message / broadcast_message / get_message_history，只覆盖 agent 之间）
 自研部分：把人类也作为参与者；"@agent 内容"为私聊，不带 @ 为群聊（交给 planner）
+
+- 私聊：直接调用目标 agent.step(body)，只使用该 agent 自己的对话记忆；私聊内容不进入群聊上下文。
+- 群聊：附上最近几条群聊记录，交给 Workforce（planner.run_task）拆解并分派给各 agent。
+- 每条消息（含私聊）都写入 data/runs/<run_id>/chat.jsonl，channel 区分 group / private:<agent>。
 """
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from ..config import runs_dir
 
 _MENTION = re.compile(r"@(\w+)")
+HUMAN = "human"
+GROUP_CONTEXT_MESSAGES = 6
+CONTEXT_CHARS = 500
+HELP = (
+    "用法：\n"
+    "  @searcher 内容       私聊某个 agent（可同时 @ 多个，分别私聊）\n"
+    "  内容                 群聊：交给 planner 拆解并分派给各 agent\n"
+    "  /agents              查看可私聊的 agent\n"
+    "  /history [n]         查看最近 n 条记录（默认 10）\n"
+    "  /help                显示帮助\n"
+    "  /quit                退出"
+)
 
 
 @dataclass
@@ -29,17 +53,213 @@ def parse_message(text: str, known_agents: tuple[str, ...]) -> ParsedMessage:
     return ParsedMessage(targets=list(dict.fromkeys(targets)), body=body)
 
 
+@dataclass
+class ChatReply:
+    sender: str
+    channel: str            # "group" 或 "private:<agent_id>"
+    content: str
+    success: bool | None = None
+    task_id: str | None = None
+    duration_s: float | None = None
+    subtasks: list[dict] = field(default_factory=list)
+
+    def render(self) -> str:
+        if self.channel == "system":
+            return self.content
+        where = "群聊" if self.channel == "group" else "私聊"
+        status = {True: "完成", False: "失败", None: "未验证"}[self.success]
+        lines = [f"[{where}] {self.sender}（{status}" + (f"，{self.duration_s:.1f}s）" if self.duration_s is not None else "）")]
+        for sub in self.subtasks:
+            lines.append(f"  - 子任务 {sub['id']} → {sub['worker']}：{sub['state']}")
+        lines.append(self.content)
+        return "\n".join(lines)
+
+
+def _clip(text: str, limit: int = CONTEXT_CHARS) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _format_research(result: dict) -> str:
+    lines = [f"- {item['statement']} [{', '.join(item.get('citations', []))}]"
+             for item in result.get("evidence_summary") or []]
+    lines += [f"[{s['source_id']}] {s.get('title', '')} {s.get('final_url') or s.get('url', '')}"
+              for s in result.get("sources") or []]
+    errors = [e.get("message") or e.get("code") for e in result.get("errors") or [] if isinstance(e, dict)]
+    if errors and not lines:
+        lines = [f"错误：{'; '.join(map(str, errors))}"]
+    return "\n".join(lines) or json.dumps(result, ensure_ascii=False)[:2000]
+
+
+def reply_text(response) -> tuple[str, bool | None]:
+    """把各 agent 的回复（普通文本 / TaskResult JSON / 检索结果）转成给人看的文本。"""
+    info = getattr(response, "info", None) or {}
+    if isinstance(info.get("research_result"), dict):
+        result = info["research_result"]
+        return _format_research(result), result.get("status") in {"success", "partial_success"}
+    msgs = getattr(response, "msgs", None) or []
+    content = msgs[0].content if msgs else ""
+    parsed = getattr(msgs[0], "parsed", None) if msgs else None
+    success = (info.get("task_outcome") or {}).get("success")
+    raw = getattr(parsed, "content", None) or content
+    try:
+        payload = json.loads(raw)
+        if isinstance(payload, dict) and "content" in payload and "failed" in payload:
+            success = not payload["failed"]
+            payload = json.loads(payload["content"])
+    except (TypeError, ValueError):
+        return content, success
+    if isinstance(payload, dict):
+        if "success" in payload:
+            success = payload["success"]
+        text = payload.get("summary") or payload.get("content")
+        if text:
+            error = payload.get("error")
+            return (f"{text}\n错误：{error}" if error and success is not True else str(text)), success
+    return content, success
+
+
+def _subtask_rows(task, workforce) -> list[dict]:
+    names = {}
+    for child in getattr(workforce, "_children", []) or []:
+        names[getattr(child, "node_id", None)] = str(getattr(child, "description", "")).split(":", 1)[0]
+    rows = []
+    for sub in getattr(task, "subtasks", None) or []:
+        worker = getattr(sub, "assigned_worker_id", None)
+        rows.append({"id": sub.id, "worker": names.get(worker, worker or "未分配"),
+                     "state": str(getattr(sub, "state", "")).split(".")[-1]})
+    return rows
+
+
 class ChatRouter:
-    """TODO(B, 第 2 周)：
-      - 私聊：直接调用目标 agent.step(body)，结果回显给人类
-      - 群聊：交给 Workforce 处理（planner.run_task）
-      - 保存群聊记录到 data/runs/<run_id>/chat.jsonl
-      - agent 之间互相派活：给 worker 挂 AgentCommunicationToolkit
+    """人类 + 多 agent 的消息路由。私聊直达 agent，群聊交给 Workforce。
+
+    agents：{agent_id: MasAgent}；workforce + run_task 用于群聊；
+    run_task 默认使用 planner.run_task，测试时可注入假实现。
     """
 
-    def __init__(self, agents: dict, workforce=None):
+    def __init__(self, agents: dict, workforce=None, *, run_task: Callable | None = None,
+                 run_id: str | None = None, log_dir: Path | str | None = None,
+                 context_messages: int = GROUP_CONTEXT_MESSAGES):
         self.agents = agents
         self.workforce = workforce
+        if run_task is None and workforce is not None:
+            from .planner import run_task as run_task  # 延迟导入，避免无 Workforce 时加载 CAMEL 调度
+        self._run_task = run_task
+        self.run_id = run_id or f"chat-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
+        self.log_dir = Path(log_dir) if log_dir else runs_dir() / self.run_id
+        self.context_messages = context_messages
+        self.history: list[dict] = []
 
-    def handle(self, text: str) -> str:
-        raise NotImplementedError
+    @property
+    def log_path(self) -> Path:
+        return self.log_dir / "chat.jsonl"
+
+    def _log(self, sender: str, channel: str, content: str, **extra) -> dict:
+        entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "run_id": self.run_id,
+                 "channel": channel, "sender": sender, "content": content,
+                 **{k: v for k, v in extra.items() if v is not None}}
+        self.history.append(entry)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        with self.log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return entry
+
+    def group_context(self) -> str:
+        """只取群聊记录；私聊对其他 agent 不可见。"""
+        group = [e for e in self.history if e["channel"] == "group"][-self.context_messages:]
+        return "\n".join(f"{e['sender']}: {_clip(e['content'])}" for e in group)
+
+    def handle(self, text: str) -> list[ChatReply]:
+        text = (text or "").strip()
+        if not text:
+            return []
+        if text.startswith("/"):
+            return [self._command(text)]
+        msg = parse_message(text, tuple(self.agents))
+        if not msg.body:
+            return [ChatReply("system", "system", "消息内容为空。")]
+        if msg.is_group:
+            return [self._group(msg.body)]
+        return [self._private(target, msg.body) for target in msg.targets]
+
+    def _private(self, agent_id: str, body: str) -> ChatReply:
+        channel = f"private:{agent_id}"
+        task_id = f"chat-{uuid.uuid4().hex[:8]}"
+        self._log(HUMAN, channel, body, recipients=[agent_id], task_id=task_id)
+        agent = self.agents[agent_id]
+        previous = (getattr(agent, "current_task_id", None), getattr(agent, "current_parent_id", None))
+        start = time.time()
+        try:
+            if hasattr(agent, "current_task_id"):
+                agent.current_task_id, agent.current_parent_id = task_id, None
+            content, success = reply_text(agent.step(body))
+        except Exception as error:  # 单条消息失败不影响后续对话
+            content, success = f"{type(error).__name__}: {error}", False
+        finally:
+            if hasattr(agent, "current_task_id"):
+                agent.current_task_id, agent.current_parent_id = previous
+        reply = ChatReply(agent_id, channel, content, success, task_id, round(time.time() - start, 3))
+        self._log(agent_id, channel, content, task_id=task_id, success=success, duration_s=reply.duration_s)
+        return reply
+
+    def _group(self, body: str) -> ChatReply:
+        context = self.group_context()
+        task_id = f"t-{uuid.uuid4().hex[:8]}"
+        self._log(HUMAN, "group", body, recipients=["planner", *self.agents], task_id=task_id)
+        if self.workforce is None or self._run_task is None:
+            content = "群聊需要 Workforce，目前只能私聊：" + "、".join(f"@{a}" for a in self.agents)
+            return ChatReply("system", "group", content, None, task_id)
+        prompt = (f"[群聊上下文，最近 {self.context_messages} 条，仅供参考]\n{context}\n\n[当前请求]\n{body}"
+                  if context else body)
+        start = time.time()
+        subtasks = []
+        try:
+            task = self._run_task(self.workforce, prompt, task_id)
+            state = str(getattr(task, "state", ""))
+            success = state.endswith("DONE") if state else None
+            content = str(getattr(task, "result", "") or f"任务结束，状态：{state}")
+            subtasks = _subtask_rows(task, self.workforce)
+        except Exception as error:
+            content, success = f"{type(error).__name__}: {error}", False
+        reply = ChatReply("planner", "group", content, success, task_id, round(time.time() - start, 3), subtasks)
+        self._log("planner", "group", content, task_id=task_id, success=success,
+                  duration_s=reply.duration_s, subtasks=subtasks or None)
+        return reply
+
+    def _command(self, text: str) -> ChatReply:
+        name, _, arg = text.partition(" ")
+        if name == "/help":
+            return ChatReply("system", "system", HELP)
+        if name == "/agents":
+            lines = []
+            for aid, agent in self.agents.items():
+                desc = getattr(getattr(getattr(agent, "runtime", None), "config", None), "description", "")
+                lines.append(f"@{aid}  {desc}".rstrip())
+            return ChatReply("system", "system", "\n".join(lines) or "没有可用 agent")
+        if name == "/history":
+            try:
+                n = max(1, int(arg)) if arg.strip() else 10
+            except ValueError:
+                return ChatReply("system", "system", "用法：/history [n]")
+            rows = [f"{e['ts']} [{e['channel']}] {e['sender']}: {_clip(e['content'], 200)}"
+                    for e in self.history[-n:]]
+            return ChatReply("system", "system", "\n".join(rows) or "暂无记录")
+        return ChatReply("system", "system", f"未知命令 {name}，输入 /help 查看用法")
+
+
+def chat_loop(router: ChatRouter, input_fn: Callable[[str], str] = input,
+              output_fn: Callable[[str], None] = print) -> None:
+    """命令行交互循环；/quit、/exit 或 EOF / Ctrl-C 退出。"""
+    output_fn(f"已进入聊天（run_id={router.run_id}）。{HELP}")
+    while True:
+        try:
+            line = input_fn("你> ")
+        except (EOFError, KeyboardInterrupt):
+            output_fn("")
+            break
+        if line.strip() in {"/quit", "/exit"}:
+            break
+        for reply in router.handle(line):
+            output_fn(reply.render())
+    output_fn(f"聊天记录：{router.log_path}")
