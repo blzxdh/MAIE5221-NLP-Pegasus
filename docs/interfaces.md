@@ -119,6 +119,11 @@ wf = build_workforce({"searcher": s, "coder": c, "filer": f}, model=create_model
 task = run_task(wf, "高层任务", task_id="t-001")   # -> camel.tasks.Task（state / result）
 ```
 
+`build_workforce` 在派发任务时，为实际借出的 worker 克隆设置
+`current_task_id = Task.id`、`current_parent_id = Task.parent.id`。根任务的 `parent_id` 为 `None`。
+池归还和异常结束时清理绑定，重试保留原有子任务 ID。Coder 和 Searcher 的自定义执行入口也读取此绑定，
+因此各 agent 的 episodes 可以沿 `parent_id` 关联到 Planner 的任务树。
+
 ## 8. Agent 3 独立任务入口
 
 `CoderAgent.execute_task(CoderTask(...), max_rounds=3)` / `aexecute_task` 返回 `CoderTaskResult`。任务包含 task_id、parent_id、required_tools、输入文本和上下文；结果包含 success/status、tests/git、带 hash 的相对路径产物与 handoff。默认验收 `run_tests`；Git-only 任务显式传 `required_tools=("git_commit",)` 等目标。详细契约与示例见 [AGENT3.md](AGENT3.md)。

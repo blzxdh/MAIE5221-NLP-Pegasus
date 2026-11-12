@@ -15,6 +15,7 @@ from camel.toolkits import FunctionTool
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
+from ..core.task_context import worker_task
 from ..memory.store import JsonlStore
 from ..results import ToolResult
 from ..tools.code_tools import CodeTools
@@ -125,7 +126,9 @@ class CoderAgent(MasAgent):
             if not self._in_task:
                 self.session.reset()
                 self.last_result = None
-                self.current_task_id = f"coder-{uuid.uuid4().hex[:12]}"
+                identity = worker_task.get()
+                self.current_task_id = identity.task_id if identity else f"coder-{uuid.uuid4().hex[:12]}"
+                self.current_parent_id = identity.parent_id if identity else None
             response = super().step(input_message, response_format)
             success, _, error = self.judge_success(response, None)
             # Workforce 同时读取内容 / parsed。两者都由客观证据填充，模型不能伪报 failed=False。

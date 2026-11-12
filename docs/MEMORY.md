@@ -62,6 +62,8 @@ Workforce 注册公共 worker 后，会将应用验收写入结构化 `TaskResul
 
 Workforce 构造后才包装最终的协调者和任务规划者，避免 CAMEL 重建普通 ChatAgent 丢失钩子。
 两者共享 planner 的经验库，使用不同对话文件；运行时传入顶层 task_id。
+Worker 在实际借出克隆时绑定子任务 ID 和直接父任务 ID，在归还池前清理。
+异步任务上下文随 `asyncio.to_thread` 传递，Coder 和 Searcher 的执行记录使用同一组 ID。
 规划结构验收只代表该阶段输出符合指定 schema，不代表最终用户目标完成。Workforce 自身按阶段重置对话的行为保留，长期经验仍可检索。
 
 Searcher 分支的域名/检索历史是专项策略，不由这里重复实现或替换。其自定义执行流程可以调用公共记忆接口。

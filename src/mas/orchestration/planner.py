@@ -22,6 +22,7 @@ from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..llm import create_model
 from . import prompts
+from .worker import TaskAwareWorkforce
 
 
 class PlannerMemoryAgent(MasAgent):
@@ -66,7 +67,7 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
                             agent_id="planner-coordinator")
     task_agent = ChatAgent(system_message=prompts.TASK_AGENT_SYSTEM, model=model,
                            agent_id="planner-task")
-    wf = Workforce(
+    wf = TaskAwareWorkforce(
         "MAIE5221 Multi-Agent System",
         coordinator_agent=coordinator,
         task_agent=task_agent,
