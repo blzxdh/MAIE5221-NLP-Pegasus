@@ -88,6 +88,26 @@ def test_two_calls_and_repeated_tasks_do_not_reuse_closed_loop_clients(setup_mod
         assert call["tools"] == [] and call["external_tools"] == []
 
 
+def test_hkgai_factory_retries_use_hkgai_configuration_and_fresh_clients(setup_model, monkeypatch):
+    import mas.llm
+    created, _, _ = setup_model
+    factory = Mock(wraps=mas.llm.create_model)
+    monkeypatch.setattr(mas.llm, "create_model", factory)
+    monkeypatch.setenv("MAS_LLM_PROVIDER", "hkgai")
+    monkeypatch.setenv("HKGAI_API_KEY", "hkgai-offline-only")
+    monkeypatch.setenv("HKGAI_MODEL", "offline-hkgai")
+    monkeypatch.setenv("HKGAI_BASE_URL", "https://offline.invalid/v1")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    model = CamelResearchModel(timeout=1)
+    with pytest.raises(ModelError):
+        model.complete("system", "request-error")
+    assert json.loads(model.complete("system", "retry")) == {"query": "retry"}
+    assert factory.call_count == 2
+    for call in factory.call_args_list:
+        assert call.kwargs == {"provider": "hkgai", "temperature": 0.2, "timeout": 1, "max_retries": 0}
+    assert all(item._async_client.closed for item in created)
+
+
 @pytest.mark.parametrize("system,prompt,code", [
     ("constructor-error", "query", "MODEL_ERROR"),
     ("system", "request-error", "MODEL_ERROR"),

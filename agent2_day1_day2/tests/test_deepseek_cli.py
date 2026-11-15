@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -25,6 +26,7 @@ def test_explicit_entry_point_loads_root_env_and_delegates(monkeypatch, capsys, 
     loader = Mock()
     monkeypatch.setattr(module, "load_dotenv", loader)
     monkeypatch.setenv("MAS_LLM_PROVIDER", "deepseek")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline-test-key")
     result = {"schema_version": "1.3", "status": "success",
               "metadata": {"sources_used": 1, "model_calls": 2, "is_mock": False},
               "sources": [{"source_id": "S1", "title": "中文来源", "url": "https://example.org/"}],
@@ -48,22 +50,69 @@ def test_explicit_entry_point_loads_root_env_and_delegates(monkeypatch, capsys, 
 
 
 @pytest.mark.parametrize("full_json", [False, True])
-def test_other_model_provider_stops_before_construction(monkeypatch, capsys, full_json):
+def test_unsupported_model_provider_stops_before_construction(monkeypatch, capsys, full_json):
     module = load_cli()
     monkeypatch.setattr(module, "load_dotenv", Mock())
-    monkeypatch.setenv("MAS_LLM_PROVIDER", "hkgai")
+    monkeypatch.setenv("MAS_LLM_PROVIDER", "openai")
     constructor = Mock()
     monkeypatch.setattr(module, "DeepSeekResearchAgent", constructor)
     assert module.main(["--query", "test"] + (["--json"] if full_json else [])) == 1
     constructor.assert_not_called()
     output = capsys.readouterr().out
-    assert "MAS_LLM_PROVIDER=deepseek" in output
+    assert "MAS_LLM_PROVIDER as deepseek or hkgai" in output
     if full_json:
         import jsonschema
         schema = json.loads((ROOT / "agent2_day1_day2/schemas/research_deepseek_response.schema.json").read_text())
         payload = json.loads(output)
         jsonschema.validate(payload, schema)
         assert payload["metadata"]["model_calls"] == 0
+
+
+@pytest.mark.parametrize("model_provider,search_provider,expected", [
+    ("hkgai", "auto", "ddgs"),
+    ("hkgai", "deepseek", "deepseek"),
+    ("deepseek", "ddgs", "ddgs"),
+])
+def test_model_and_retrieval_providers_are_independent(monkeypatch, capsys, model_provider, search_provider, expected):
+    module = load_cli()
+    monkeypatch.setattr(module, "load_dotenv", Mock())
+    monkeypatch.setenv("MAS_LLM_PROVIDER", model_provider)
+    monkeypatch.setenv("HKGAI_API_KEY", "hkgai-offline-only")
+    if expected == "deepseek":
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-offline-only")
+    else:
+        monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    result = {"status": "success", "metadata": {"sources_used": 1, "model_calls": 2, "is_mock": True},
+              "sources": [], "evidence_summary": [], "errors": []}
+    ddgs, deepseek = Mock(), Mock()
+    ddgs.return_value.run.return_value = deepseek.return_value.run.return_value = result
+    monkeypatch.setattr(module, "ResearchAgent", ddgs)
+    monkeypatch.setattr(module, "DeepSeekResearchAgent", deepseek)
+    model = Mock()
+    monkeypatch.setattr(module, "CamelResearchModel", Mock(return_value=model))
+    assert module.main(["--query", "HKUST campus AI", "--retrieval-provider", search_provider, "--json"]) == 0
+    chosen, unused = (ddgs, deepseek) if expected == "ddgs" else (deepseek, ddgs)
+    chosen.assert_called_once_with(model=model)
+    unused.assert_not_called()
+    assert json.loads(capsys.readouterr().out) == result
+    assert os.environ["MAS_LLM_PROVIDER"] == model_provider
+
+
+def test_hkgai_key_cannot_substitute_for_deepseek_search_key(monkeypatch, capsys):
+    module = load_cli()
+    monkeypatch.setattr(module, "load_dotenv", Mock())
+    monkeypatch.setenv("MAS_LLM_PROVIDER", "hkgai")
+    monkeypatch.setenv("HKGAI_API_KEY", "hkgai-offline-secret")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    engine = Mock()
+    monkeypatch.setattr(module, "DeepSeekResearchAgent", engine)
+    assert module.main(["--query", "test", "--retrieval-provider", "deepseek", "--json"]) == 1
+    engine.assert_not_called()
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["metadata"]["model_calls"] == 0
+    assert "--retrieval-provider ddgs" in result["errors"][0]["message"]
+    assert "hkgai-offline-secret" not in output
 
 
 def test_cli_search_content_summary_and_citations_work_together_offline(monkeypatch, capsys):

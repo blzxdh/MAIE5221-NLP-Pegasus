@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -92,6 +93,14 @@ class DeepSeekRetrievalTests(unittest.TestCase):
             self.assertIsNone(_NoRedirect().redirect_request(
                 Request(ENDPOINT, headers={"Authorization": "Bearer " + KEY}),
                 None, code, "redirect", {}, "https://other.example/"))
+
+    def test_hkgai_model_key_is_not_used_as_a_deepseek_search_credential(self):
+        opener = FakeOpener(FakeResponse({"results": []}))
+        with patch.dict(os.environ, {"MAS_LLM_PROVIDER": "hkgai", "HKGAI_API_KEY": KEY}, clear=True):
+            result = DeepSeekRetrievalAgent(opener=opener).run({"query": "RAG"})
+        self.assertEqual(result["errors"][0]["code"], "MISSING_API_KEY")
+        self.assertEqual(opener.calls, [])
+        self.assertNotIn(KEY, json.dumps(result))
 
     def test_redirect_status_does_not_trigger_second_request(self):
         for status in (301, 302, 303, 307, 308):

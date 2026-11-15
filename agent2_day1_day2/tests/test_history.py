@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import multiprocessing
 import os
@@ -32,6 +33,12 @@ def response(query='agent memory papers', status='success', **updates):
 
 def process_record(root, number):
     HistoryStore(root, max_entries=100).record(response(query=f'agent memory {number}'))
+
+
+def process_record_batch(root, number, start):
+    start.wait(timeout=20)
+    for offset in range(3):
+        process_record(root, number + offset)
 
 
 def test_persists_sanitized_metadata_and_window_metrics(tmp_path):
@@ -124,9 +131,74 @@ def test_concurrent_instances_do_not_drop_records(tmp_path):
 
 def test_concurrent_processes_do_not_drop_records(tmp_path):
     context = multiprocessing.get_context('spawn')
-    with context.Pool(3) as pool:
-        pool.starmap(process_record, [(str(tmp_path), n) for n in range(9)])
-    assert HistoryStore(tmp_path).metrics()['recorded_tasks'] == 9
+    start = context.Barrier(3)
+    processes = [context.Process(target=process_record_batch, args=(str(tmp_path), n, start))
+                 for n in (0, 3, 6)]
+    try:
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(timeout=30)
+            assert process.exitcode == 0
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=5)
+    snapshot = HistoryStore(tmp_path).snapshot()
+    assert snapshot['metrics']['recorded_tasks'] == 9
+    assert {row['query'] for row in snapshot['records']} == {
+        f'agent memory {n}' for n in range(9)}
+    assert not list(tmp_path.glob('*.tmp'))
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX openat creation race')
+def test_lock_creation_survives_concurrent_creator_without_unsafe_open(tmp_path, monkeypatch):
+    """Inject the macOS openat(O_CREAT) first-creation race on any POSIX host."""
+    original_open = os.open
+    raced = False
+
+    def racing_open(path, flags, mode=0o777, *, dir_fd=None):
+        nonlocal raced
+        if path == '.agent2_history.lock' and flags & os.O_CREAT and not raced:
+            raced = True
+            # Another process wins creation immediately before this open.
+            winner = original_open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR,
+                                   mode, dir_fd=dir_fd)
+            os.close(winner)
+            if not flags & os.O_EXCL:
+                # The affected macOS create-or-open path returns this error
+                # instead of opening the file that the winner just created.
+                raise FileNotFoundError(errno.ENOENT, 'Simulated macOS openat race')
+        return original_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, 'open', racing_open)
+    store = HistoryStore(tmp_path)
+    store.record(response())
+    assert raced
+    assert store.metrics()['recorded_tasks'] == 1
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='POSIX anchored lock safety')
+def test_racing_lock_symlink_is_rejected(tmp_path, monkeypatch):
+    original_open = os.open
+    target = tmp_path / 'external'
+    target.write_text('DO NOT MODIFY')
+    raced = False
+
+    def racing_open(path, flags, mode=0o777, *, dir_fd=None):
+        nonlocal raced
+        if path == '.agent2_history.lock' and flags & os.O_CREAT and not raced:
+            raced = True
+            os.symlink(str(target), path, dir_fd=dir_fd)
+        return original_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, 'open', racing_open)
+    with pytest.raises(HistoryError):
+        HistoryStore(tmp_path).record(response())
+    assert raced
+    assert target.read_text() == 'DO NOT MODIFY'
+    assert not (tmp_path / 'agent2_history.json').exists()
 
 
 @pytest.mark.parametrize('payload', ['not JSON', '{"schema_version":"9","records":[]}',
