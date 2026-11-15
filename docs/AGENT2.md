@@ -1,6 +1,8 @@
 # Agent2：搜索、证据总结与检索经验
 
-Agent2 将研究问题变成查询，搜索并读取网页，返回带来源编号的摘要。独立实现位于 `agent2_day1_day2/agent2`，团队入口为 `src/mas/agents/searcher.py`。Day 7–8 增加检索历史、失败恢复和容器 worker；v1.0/v1.1/v1.2 返回结构不变。
+当前 issue #10 修复、期中群聊联测和指标记录见 [Agent2 期中联测](AGENT2_MIDTERM.md)。下方 Day 7–8 数字为历史验证记录。
+
+Agent2 将研究问题变成查询，搜索并读取网页，返回带来源编号的摘要。独立实现位于 `agent2_day1_day2/agent2`，团队入口为 `src/mas/agents/searcher.py`。Day 7–8 增加检索历史、失败恢复和容器 worker；本轮保持 v1.0/v1.1/v1.2 版本，metadata 新增可选后端诊断字段。
 
 ## 运行
 
@@ -64,9 +66,11 @@ python scripts/evaluate_searcher_memory.py
 python -m pytest -q -rs
 ```
 
-Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。离线记忆实验的 `demonstration_passed=true`，仅证明模拟条件下历史读取与顺序变化按预期工作。
+2026-11-15 本轮全仓离线回归：**614 passed、6 skipped，286 个 subtests 通过**，耗时 **31.26 秒**；以主分支 `64af389` 为基线，基线结果为 550 passed、6 skipped、287 个 subtests 通过。两次全量运行均设置 `PYTHONPATH=src:agent2_day1_day2`。6 个跳过项为真实 Docker opt-in 测试，未计作通过。修复覆盖搜索降级、模型客户端生命周期、脱敏错误诊断、历史锁并发和 HKGAI 配置，详见 [本轮验收说明](AGENT2_MIDTERM.md)。
 
-当前环境没有 Docker CLI/socket，也未配置真实模型凭证。离线固定响应测试不能证明真实容器、模型质量或完整 Planner/Workforce 联网任务已通过。历史页面读取还存在 DNS 限制。草稿 PR 在完成这些实测前保持草稿。
+历史 Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。离线记忆实验的 `demonstration_passed=true`，仅证明模拟条件下历史读取与顺序变化按预期工作。
+
+当前环境没有 Docker CLI/socket，也未配置真实模型凭证。离线固定响应测试不能证明真实容器、模型质量或完整 Planner/Workforce 联网任务已通过。macOS 并发回归也尚未在 macOS 原机执行。老师三个场景、六个任务的完成情况仍须由整组实际联测验收。
 
 详细说明：
 
