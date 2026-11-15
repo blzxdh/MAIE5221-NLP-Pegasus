@@ -108,6 +108,16 @@ python -m venv .venv
 
 ## 端到端验证记录
 
+### 2026-11-16（main 最新复验）
+
+| # | 命令 | 结果 |
+|---|---|---|
+| 1 | `mas filer "创建 notes/agent4_postmerge.md…"` | success=true；`write_file` + `read_file`，内容核对一致 |
+| 2 | `mas run "把这句话写入 notes/task_identity.md…"` | filer 收到 `task_id=t-432c3358.1`、`parent_id=t-432c3358`，episode 记录同一组身份；`TaskState.DONE`，quality 95 |
+| 3 | `mas run` s-001（检索 + 写文件） | ❌ 仍未通过：searcher 返回 `INVALID_REQUEST: query must be a non-empty string of at most 500 characters.`，Workforce 在 filer 之前终止。任务身份传播后 Agent 2 无法从 Workforce 包装文本里解析 query，仍属 Agent 2 侧问题 |
+
+`3f00b8d fix(planner): propagate worker task and parent identities` 之后，Workforce 派给 filer 的子任务会把 `task_id` / `parent_id` 写进 episode，之前"跨 agent 无法关联"的限制已消除。
+
 ### 2026-11-09（合并进 main 后复验，Docker + HKGAI `t2_hkgai-v3_fp8_1m_e7`）
 
 镜像：`maie5221-mas-sandbox:latest`（filer 使用）、`maie5221-agent2-sandbox:latest`（searcher 使用）。
@@ -152,5 +162,4 @@ $env:PYTHONUTF8=1
 - 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
 - `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；换模型后建议重跑 s-001 复核。
 - Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。
-- s-001 这种"检索 + 写文件"的任务会被 Agent 2 的检索/网络问题提前终止（2026-11-09 复验时 searcher 返回 `HTTP_ERROR`、重试报 `Event loop is closed`），只验证 filer 时用纯文件任务更稳定。
-- Workforce 派给 filer 的子任务没有把 Planner 的 `task_id` 传下来（episode 里的 `task_id` 是基类新生成的，`parent_id` 为 `null`）；跨 agent 关联目前只能靠时间或内容。要打通需要 Planner 侧给 worker 设置 `current_task_id`。
+- s-001 这种"检索 + 写文件"的任务会被 Agent 2 的检索/网络问题提前终止（2026-11-09 复验时 searcher 返回 `HTTP_ERROR`、重试报 `Event loop is closed`；2026-11-16 变成 `INVALID_REQUEST` 解析不到 query），只验证 filer 时用纯文件任务更稳定。
