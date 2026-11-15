@@ -14,6 +14,7 @@ import uuid
 from agent2.models import SearchRequest
 from agent2.pages import _validated_url
 from agent2.ranking import canonical_url
+from agent2.diagnostics import DIAGNOSTIC_FIELDS, valid_backend_diagnostics
 from agent2.worker import MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, PROTOCOL, _Plan
 
 from ..sandbox.executor import DockerExecutor, LocalExecutor
@@ -83,7 +84,9 @@ def _valid_result(result, mode, task, max_chars):
     extra_meta = {"candidate_limit", "pages_attempted", "pages_succeeded", "duplicates_removed",
                   "invalid_removed", "ranking", "content_is_untrusted"} if mode == "retrieve" else set()
     if (not isinstance(rows, list) or len(rows) > task["top_k"]
-            or not isinstance(meta, dict) or set(meta) != common_meta | extra_meta
+            or not isinstance(meta, dict) or not common_meta | extra_meta <= set(meta)
+            or set(meta) - common_meta - extra_meta - DIAGNOSTIC_FIELDS
+            or not valid_backend_diagnostics(meta)
             or meta["is_mock"] is not False or meta["requested_top_k"] != task["top_k"]
             or not isinstance(meta["provider"], str) or not isinstance(meta["backend"], str)
             or type(meta["attempts"]) is not int or not 0 <= meta["attempts"] <= 3):
