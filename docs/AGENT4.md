@@ -34,6 +34,7 @@ list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列
 - 读文件默认最多返回 `DEFAULT_READ_CHARS = 4000` 字符：1 MB 文档约 25 万 token，整份塞进上下文会直接挤爆窗口。截断时在末尾标注全文长度，需要全文时显式传 `max_chars=0`。
 - `.backup/` 是保留目录，各平台统一按大小写折叠后的名称保护。`write_file` / `edit_file` / `delete_file` 拒绝 `.backup/`、`.BACKUP/` 等路径，也会检查解析后的符号链接目标。`read_file` 可读回备份。
 - 正文和备份都先写入同目录中独占创建的随机临时文件，再通过 `os.replace` 替换目标。并发写入使用各自的临时文件。写入或替换发生异常时清理本次临时文件，原目标保留。
+- Windows 并发替换若返回 WinError 5/32/33，最多尝试 3 次，间隔 10ms、20ms；其他错误立即返回失败，持续拒绝也会返回 ERROR，保留原文件和已有备份。原子替换不提供多操作事务或并发编辑合并。
 - 错误字符串把宿主机绝对路径换成相对路径（`ERROR: 文件不存在：notes/a.md`），不把本机目录结构喂给模型。
 - 备份目录结构与被备份文件一致：`notes/a.md` → `.backup/notes/a.md`，同名文件只保留最近一次备份，可用 `read_file(".backup/notes/a.md")` 读回。
 - 删除是危险操作：没有 `approval_fn` 时 `Policy` 默认拒绝，文件保持原样。

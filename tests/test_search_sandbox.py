@@ -217,12 +217,12 @@ def test_history_error_preserves_evidence(tmp_path, offline_worker):
         assert "private path" not in json.dumps(response)
 
 
-def test_input_directory_symlink_cannot_touch_sibling(tmp_path):
+def test_input_directory_symlink_cannot_touch_sibling(tmp_path, make_symlink):
     with AgentRuntime("searcher", data_root=tmp_path) as runtime:
         sibling = tmp_path / "workspaces" / "filer"
         sibling.mkdir()
         (sibling / "private.txt").write_text("preserve")
-        (runtime.workspace.root / "agent2_requests").symlink_to(sibling, target_is_directory=True)
+        make_symlink(runtime.workspace.root / "agent2_requests", sibling, target_is_directory=True)
         ex = attach(runtime, lambda payload: pytest.fail("worker should not run"))
         response = SandboxSearchBackend(runtime).run({"query": "Mars"})
         assert response["status"] == "error"
@@ -238,12 +238,12 @@ def test_worker_rejects_unapproved_paths(path):
         worker._request_file(path)
 
 
-def test_worker_rejects_request_file_symlink(tmp_path, monkeypatch):
+def test_worker_rejects_request_file_symlink(tmp_path, monkeypatch, make_symlink):
     job = tmp_path / "agent2_requests" / ("a" * 32)
     job.mkdir(parents=True)
     private = tmp_path / "private.json"
     private.write_text('{"secret":"fixture"}')
-    (job / "request.json").symlink_to(private)
+    make_symlink(job / "request.json", private)
     monkeypatch.chdir(tmp_path)
     with pytest.raises((ValueError, OSError)):
         worker._request_file(f"agent2_requests/{'a' * 32}/request.json")

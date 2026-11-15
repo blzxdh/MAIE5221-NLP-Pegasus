@@ -1,5 +1,3 @@
-import os
-
 import pytest
 
 from mas.sandbox import SandboxViolation, Workspace
@@ -19,11 +17,11 @@ def test_escape_blocked(tmp_path, bad):
         ws.resolve(bad)
 
 
-def test_symlink_escape_blocked(tmp_path):
+def test_symlink_escape_blocked(tmp_path, make_symlink):
     other = Workspace("coder", tmp_path)
     other.write_text("secret.txt", "token")
     ws = Workspace("filer", tmp_path)
-    os.symlink(other.root, ws.root / "link")
+    make_symlink(ws.root / "link", other.root, target_is_directory=True)
     with pytest.raises(SandboxViolation):
         ws.read_text("link/secret.txt")
 
