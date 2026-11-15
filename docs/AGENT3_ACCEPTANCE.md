@@ -40,7 +40,7 @@ docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
 
 通过率是符合本用例预期的数量 / 实际执行数量。实际 API 异常归 `model_api`；模型配置异常归 `model_configuration`；容器启动归 `environment`；执行器超时归 `sandbox_timeout`；Git 失败归 `git`；固定测试失败归 `test_failure`；其他代码或交接不达标归 `acceptance`；评测器自身异常归 `evaluator`。按执行阶段和结构化工具证据分类，pytest 超时不能记成 API 超时。小样本和脚本结果不能推断模型整体能力。
 
-评测脚本用于生成报告，目前用例失败仍会正常退出；自动化检查必须读取 `report.json` 的 `pass_rate` 与 `cases[].passed`，不能只看进程退出码。Docker/真实模型本次未重跑，当前验证范围见 [2026-11-15 复核](evidence/agent3-20261115/README.md)。
+评测脚本用于生成报告，目前用例失败仍会正常退出；自动化检查必须读取 `report.json` 的 `pass_rate` 与 `cases[].passed`，不能只看进程退出码。2026-11-15 已重跑 Docker 与真实 HKGAI，结果及范围见[最新实测](evidence/agent3-20261115-docker/README.md)。
 
 ## Planner 显式接口
 

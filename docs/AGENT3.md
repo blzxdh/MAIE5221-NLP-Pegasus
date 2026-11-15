@@ -1,6 +1,6 @@
 # Agent 3：独立开发与多 Agent 对接
 
-2026-11-15：本版包含[固定验收、Planner 续跑与取消协议](AGENT3_ACCEPTANCE.md)。模型与容器历史基线见 [2026-11-11 证据](evidence/agent3-20261111/README.md)，本次交付检查见 [2026-11-15 复核](evidence/agent3-20261115/README.md)。真实 GitHub 工具推送验收仍待专用测试仓库；本项目开发分支的 Git 推送不属于该工具的验收。
+2026-11-15：本版包含[固定验收、Planner 续跑与取消协议](AGENT3_ACCEPTANCE.md)。Docker 启动后真实集成 5/5、HKGAI 固定验收 4/4 通过，详见[最新实测](evidence/agent3-20261115-docker/README.md)；[初次复核](evidence/agent3-20261115/README.md)与[2026-11-11 基线](evidence/agent3-20261111/README.md)保留历史状态。真实 GitHub 工具推送验收仍待专用测试仓库；本项目开发分支的 Git 推送不属于该工具的验收。
 
 ## 本版更新
 
@@ -13,7 +13,7 @@
 
 ## 已实现的范围
 
-Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工作区、Docker、Policy 和 JSON 记忆；没有引入另一套 agent 框架。API key 可以留空，离线测试使用 CAMEL StubModel 或脚本化假模型。真实模型通过统一工厂接入课程 DeepSeek / HKGAI；历史单任务实测与固定验收基线须分开解读，后者因 API 超时为 0/4，不能据此推断解题能力。
+Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工作区、Docker、Policy 和 JSON 记忆；没有引入另一套 agent 框架。API key 可以留空，离线测试使用 CAMEL StubModel 或脚本化假模型。真实模型通过统一工厂接入课程 DeepSeek / HKGAI；2026-11-11 固定验收因 API 超时为 0/4，2026-11-15 恢复后为 4/4。两次均为小样本，不代表整体解题能力。
 
 代码 / 配置的读、列、写、Python 运行，JUnit pytest 验收，有限轮数的失败反馈与修复，以及本地 Git init、status、diff、commit、log、remote、公开仓库 clone 和审批后 push 均已有实现。文档输出仅允许 `.md/.txt`；源码允许 `.py`，项目文本配置允许 `.toml/.ini/.cfg/.json/.yaml/.yml` 和 `.gitignore`。
 
@@ -147,7 +147,7 @@ with AgentRuntime("coder", approval_fn=console_approval) as runtime:
 
 每个 clone 有独立 CoderSession、工具、预算和测试状态。同一工作区的任务串行，避免并行 clone 的写文件 / Git 操作互相覆盖；不同 agent 的工作区仍可并行。async 接口将整个同步工作放到线程中，不阻塞其他 agent 的事件循环。取消 `aexecute_task/astep` 会设置该调用独有的停止事件，等待当前操作与线程收尾、释放工作区锁后再抛出 `CancelledError`；不会强杀同步模型请求，等待时间受当前模型 / 执行器超时约束。同步入口可用 `cancel_task()`，worker stop_event 同样生效。交接与取消均阻止后续工具、模型调用和自动反思。
 
-全体 agent 的自动交接路由、产物复制服务、跨成员在线联调，以及真实模型固定验收通过率仍不属于本次已完成范围。
+全体 agent 的自动交接路由、产物复制服务和跨成员在线联调仍不属于本次已完成范围；真实模型当前仅完成四类小任务的单次固定验收。
 
 Agent 3 当前要求非流式模型，确保输出之前已完成工具验收；clone 保留 Workforce 的 pause/stop 控制对象，同时重建自己的任务状态与工具。
 
@@ -165,7 +165,7 @@ Remove-Item Env:MAS_DOCKER_TESTS
 
 ## 历史验证结果（2026-11-03）
 
-以下保留当时结果；本次状态以 [2026-11-15 复核](evidence/agent3-20261115/README.md)为准。
+以下保留当时结果；本次状态以 [2026-11-15 最新实测](evidence/agent3-20261115-docker/README.md)为准。
 
 - 全量回归：86 passed、1 failed、3 skipped。唯一失败为原有 Windows 符号链接创建权限测试（WinError 1314），尚未执行到越界断言；未改变系统权限或关闭该测试。
 - 收尾修改后的 Agent 3 专项回归：36 passed，覆盖 JUnit 各种结果、过期证据、预算、真实本地 Git / bare remote、凭据脱敏、修复循环、交接、CAMEL 实际工具调用、worker clone 和同工作区串行。

@@ -1,5 +1,7 @@
 # Agent 3 交付复核（2026-11-15）
 
+本页保留 Docker 启动前的初次复核。后续已运行真实 Docker / HKGAI 并处理五项原失败，当前结果见[后续实测](../agent3-20261115-docker/README.md)。
+
 Windows PowerShell，仓库根目录，项目 `.venv` Python。`git fetch origin`、`git pull --ff-only origin main` 成功，main 仍为 `8103e93`。工作保留在 `codex/agent3-acceptance-lifecycle`，按最新要求只提交本地，不推送、不创建或合并 PR。
 
 ## 本次改动与复核
