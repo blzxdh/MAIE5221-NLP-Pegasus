@@ -139,6 +139,33 @@ def test_push_denied_and_unsafe_remote_rejected(tools):
     assert not result["ok"] and "SandboxViolation" in result["error"]
 
 
+def test_real_local_non_fast_forward_keeps_remote_sha(tools):
+    rt, code, git, _ = tools
+    rt.policy.approval_fn = lambda action: True
+    remote = rt.workspace.resolve('.mas/remote.git')
+    remote.parent.mkdir(parents=True)
+    assert rt.executor.run_argv(['git', 'init', '--bare', str(remote)]).ok
+    assert git.git_init()['ok']
+    code.write_code('main.py', 'x = 1')
+    assert git.git_commit('seed')['ok']
+    assert git.git_remote('.mas/remote.git')['ok']
+    assert git.git_push()['ok']
+    code.write_code('main.py', 'x = 2')
+    advanced = git.git_commit('remote advances')
+    assert git.git_push()['ok']
+    # 将本地 ref 回到父提交后创建另一条历史，不使用 reset --hard 或强推。
+    assert git._git('.', ['checkout', '-b', 'diverged', 'HEAD~1']).ok
+    code.write_code('main.py', 'x = 3')
+    assert git.git_commit('divergent')['ok']
+    # git_push 同名分支接口：用本地分支覆盖 main ref，触发正常 non-fast-forward 拒绝。
+    assert git._git('.', ['branch', '-f', 'main', 'HEAD']).ok
+    result = git.git_push(branch='main')
+    assert not result['ok']
+    assert 'rejected' in result['stderr'] + result['stdout']
+    actual = rt.executor.run_argv(['git', '--git-dir', str(remote), 'rev-parse', 'refs/heads/main'])
+    assert actual.stdout.strip() == advanced['commit_sha']
+
+
 def test_git_cannot_accidentally_use_parent_repo(tools):
     rt, _, git, _ = tools
     git.git_init()

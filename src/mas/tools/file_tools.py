@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from ..config import ALLOWED_DOC_SUFFIXES
 from ..core.toolkit import MasToolkit
@@ -69,7 +70,15 @@ class DocFileTools(MasToolkit):
         try:
             with temporary as stream:
                 stream.write(content)
-            os.replace(tmp, target)
+            for attempt in range(3):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except OSError as error:
+                    # Windows 并发替换可能短暂拒绝访问；永久错误仍须明确返回失败。
+                    if getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 2:
+                        raise
+                    time.sleep(0.01 * (2 ** attempt))
         finally:
             tmp.unlink(missing_ok=True)
 

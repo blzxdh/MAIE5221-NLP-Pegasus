@@ -1,4 +1,4 @@
-"""Agent 3 的任务 / 产物 / 交接契约；供未来 Planner 调用，不引入新调度框架。"""
+"""Agent 3 的任务 / 产物 / 交接契约，供 Planner 显式分派及续跑。"""
 from __future__ import annotations
 
 import uuid

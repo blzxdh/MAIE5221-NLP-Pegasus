@@ -98,3 +98,30 @@ def test_transport_cleans_up_even_if_push_raises(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         transport.push_approved("https://github.com/a/b.git", "refs/heads/main", "a" * 40)
     cleanup.assert_called_once()
+
+
+@pytest.mark.parametrize('approve,stderr', [
+    (False, ''),
+    (True, 'remote: Invalid username or token. Authentication failed'),
+    (True, '! [rejected] main -> main (non-fast-forward)'),
+])
+def test_push_failure_feedback_preserves_remote_boundary(tmp_path, monkeypatch, approve, stderr):
+    """离线注入传输错误；不代表真实 GitHub 的认证验证。"""
+    approval = Mock(return_value=approve)
+    transport = Mock(return_value=ExecResult(1, '', stderr, .1))
+    monkeypatch.setattr(GitPushTransport, 'push_approved', transport)
+    with AgentRuntime('coder', data_root=tmp_path, backend='local', approval_fn=approval) as rt:
+        git = GitTools(rt)
+        assert git.git_init()['ok']
+        rt.workspace.write_text('README.md', '# push fixture')
+        commit = git.git_commit('seed')
+        assert commit['ok']
+        assert git.git_remote('https://github.com/example/agent3-test.git')['ok']
+        result = git.git_push()
+        assert not result['ok']
+        assert commit['commit_sha'] in approval.call_args.args[0].detail
+        assert 'target=refs/heads/main' in approval.call_args.args[0].detail
+        assert transport.call_count == int(approve)
+        if approve:
+            assert stderr in result['stderr']
+        assert not list(rt.workspace.resolve('.mas/push').glob('*.bundle'))

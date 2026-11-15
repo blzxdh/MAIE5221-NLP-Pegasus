@@ -4,7 +4,7 @@
 
 调度和部分工具仍待完善。
 
-Agent 3 已实现代码工具、JUnit 测试验收、有界修复、Git commit / 审批 push 和结构化交接。默认 Docker，普通执行不注入凭据。独立运行、无 API 演示和后续对接方式见 [Agent 3 开发说明](docs/AGENT3.md)；执行底座见 [沙箱说明](docs/AGENT3_SANDBOX.md)。
+Agent 3 已实现代码工具、JUnit 测试验收、有界修复、Git commit / 审批 push 和结构化交接，并提供四类固定外部验收、Planner 显式补资料续跑与合作式取消。默认 Docker，普通执行不注入凭据。独立运行见 [Agent 3 开发说明](docs/AGENT3.md)，接口与评测见[固定验收说明](docs/AGENT3_ACCEPTANCE.md)，执行底座见[沙箱说明](docs/AGENT3_SANDBOX.md)。真实模型基线与验证限制见[开发状态](docs/AGENT3_NEXT_STEPS.md)。
 
 Agent 4（Filer）已实现 `.md` / `.txt` 文件工具：覆盖 / 编辑 / 删除前备份到 `.backup/`、删除需人类审批、按真实工具调用判定成败，见 [Agent 4 开发说明](docs/AGENT4.md)。
 

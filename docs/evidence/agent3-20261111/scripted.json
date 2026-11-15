@@ -1,0 +1,494 @@
+{
+  "suite": "agent3-acceptance-v1",
+  "provider": "scripted",
+  "model": "scripted-stub",
+  "temperature": 0.2,
+  "timeout_s": 60,
+  "max_retries": 0,
+  "max_rounds": 3,
+  "auto_reflect": false,
+  "backend": "docker",
+  "started_at": "2026-11-11T10:27:45.453429+00:00",
+  "revision": "8103e93f9f341bc0c5c0e551db8e214984f20324",
+  "diff_sha256": "0467b8effbb4d9bdf6ac75c002d82b3489547f4e5e4e978a330163e7e056476c",
+  "cases": [
+    {
+      "case": "repair",
+      "repetition": 1,
+      "passed": true,
+      "failure_type": null,
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 1,
+      "before": {
+        "ok": false,
+        "exit_code": 1,
+        "timed_out": false,
+        "stdout": "F                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________________ test_mean ___________________________________\n\n    def test_mean():\n>       assert mean([1, 2]) == 1.5\nE       assert 1 == 1.5\nE        +  where 1 = mean([1, 2])\n\ntests/test_evaluator.py:3: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_evaluator.py::test_mean - assert 1 == 1.5\n1 failed in 0.20s\n",
+        "stderr": "",
+        "duration_s": 2.0,
+        "test_path": "tests",
+        "passed": 0,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0,
+        "summary": "0 passed, 1 failed, 0 errors, 0 skipped",
+        "details": "def test_mean():\n>       assert mean([1, 2]) == 1.5\nE       assert 1 == 1.5\nE        +  where 1 = mean([1, 2])\n\ntests/test_evaluator.py:3: AssertionError",
+        "report": ".mas/test-results/4ed541f6246f4ca88b896a6902bff7ad.xml",
+        "test_sha256": "65394146fbce6268049032e04e535a9f0beda218118f80605e83d25bcaaa1cc8"
+      },
+      "result": {
+        "task_id": "acceptance-repair",
+        "parent_id": "agent3-acceptance-v1",
+        "success": true,
+        "status": "completed",
+        "summary": "scripted offline observation",
+        "error": null,
+        "rounds": 1,
+        "duration_s": 5.735,
+        "artifacts": [
+          {
+            "agent_id": "coder",
+            "task_id": "acceptance-repair",
+            "path": "stats.py",
+            "sha256": "756f0b37531cac9638fd7aeb0cf45b1360aecd2f805aaa94489822ed95ce351e",
+            "size": 58
+          }
+        ],
+        "tests": {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "stdout": ".                                                                        [100%]\n1 passed in 0.14s\n",
+          "stderr": "",
+          "duration_s": 1.422,
+          "test_path": "tests",
+          "passed": 1,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "summary": "1 passed, 0 failed, 0 errors, 0 skipped",
+          "details": "",
+          "report": ".mas/test-results/6f45a80ebcba499bbed0b2d33d0d9866.xml"
+        },
+        "git": {},
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "ok": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "stdout": ".                                                                        [100%]\n1 passed in 0.13s\n",
+        "stderr": "",
+        "duration_s": 1.359,
+        "test_path": "tests",
+        "passed": 1,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "summary": "1 passed, 0 failed, 0 errors, 0 skipped",
+        "details": "",
+        "report": ".mas/test-results/83401abb363c43a0a2e8d82e50b87694.xml",
+        "test_sha256": "65394146fbce6268049032e04e535a9f0beda218118f80605e83d25bcaaa1cc8"
+      },
+      "actions": [
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "stats.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "stats.py",
+            "bytes": 44
+          }
+        },
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "tests/test_public.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "tests/test_public.py",
+            "bytes": 71
+          }
+        },
+        {
+          "tool": "run_tests",
+          "args": {
+            "path": "tests"
+          },
+          "ok": false,
+          "result": {
+            "ok": false,
+            "exit_code": 1,
+            "timed_out": false,
+            "stdout": "F                                                                        [100%]\n=================================== FAILURES ===================================\n________________________________ test_fraction _________________________________\n\n>   def test_fraction(): assert mean([1, 2]) == 1.5\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^\nE   assert 1 == 1.5\nE    +  where 1 = mean([1, 2])\n\ntests/test_public.py:2: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_public.py::test_fraction - assert 1 == 1.5\n1 failed in 0.22s\n",
+            "stderr": "",
+            "duration_s": 1.485,
+            "test_path": "tests",
+            "passed": 0,
+            "failed": 1,
+            "errors": 0,
+            "skipped": 0,
+            "summary": "0 passed, 1 failed, 0 errors, 0 skipped",
+            "details": ">   def test_fraction(): assert mean([1, 2]) == 1.5\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^\nE   assert 1 == 1.5\nE    +  where 1 = mean([1, 2])\n\ntests/test_public.py:2: AssertionError",
+            "report": ".mas/test-results/695f252408af4c20ac8c1a646279c6e8.xml"
+          }
+        },
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "stats.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "stats.py",
+            "bytes": 56
+          }
+        },
+        {
+          "tool": "run_tests",
+          "args": {
+            "path": "tests"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "exit_code": 0,
+            "timed_out": false,
+            "stdout": ".                                                                        [100%]\n1 passed in 0.14s\n",
+            "stderr": "",
+            "duration_s": 1.422,
+            "test_path": "tests",
+            "passed": 1,
+            "failed": 0,
+            "errors": 0,
+            "skipped": 0,
+            "summary": "1 passed, 0 failed, 0 errors, 0 skipped",
+            "details": "",
+            "report": ".mas/test-results/6f45a80ebcba499bbed0b2d33d0d9866.xml"
+          }
+        }
+      ],
+      "duration_s": 10.562
+    },
+    {
+      "case": "new_module",
+      "repetition": 1,
+      "passed": true,
+      "failure_type": null,
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "result": {
+        "task_id": "acceptance-new_module",
+        "parent_id": "agent3-acceptance-v1",
+        "success": true,
+        "status": "completed",
+        "summary": "scripted offline observation",
+        "error": null,
+        "rounds": 1,
+        "duration_s": 1.797,
+        "artifacts": [
+          {
+            "agent_id": "coder",
+            "task_id": "acceptance-new_module",
+            "path": "text_stats.py",
+            "sha256": "f7fa09049002432fc21564d76db15b2afaff12445d1d256fdd58e29097cf5b01",
+            "size": 59
+          },
+          {
+            "agent_id": "coder",
+            "task_id": "acceptance-new_module",
+            "path": "tests/test_public.py",
+            "sha256": "a1b104b5a79e4a9dd1f3822e8d9e22ef8716bbcd5bdba684e170774bbc48ddfe",
+            "size": 83
+          }
+        ],
+        "tests": {
+          "ok": true,
+          "exit_code": 0,
+          "timed_out": false,
+          "stdout": ".                                                                        [100%]\n1 passed in 0.17s\n",
+          "stderr": "",
+          "duration_s": 1.485,
+          "test_path": "tests",
+          "passed": 1,
+          "failed": 0,
+          "errors": 0,
+          "skipped": 0,
+          "summary": "1 passed, 0 failed, 0 errors, 0 skipped",
+          "details": "",
+          "report": ".mas/test-results/60f885b23b754aac843d668bffbcebf2.xml"
+        },
+        "git": {},
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "ok": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "stdout": ".                                                                        [100%]\n1 passed in 0.11s\n",
+        "stderr": "",
+        "duration_s": 1.703,
+        "test_path": "tests",
+        "passed": 1,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 0,
+        "summary": "1 passed, 0 failed, 0 errors, 0 skipped",
+        "details": "",
+        "report": ".mas/test-results/b532b88172a049aba68a7125d5ab0532.xml",
+        "test_sha256": "ede2e477120517a3083b6a47df17e5c1ad41367b06ccf31dfa5bec2385a872cf"
+      },
+      "actions": [
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "text_stats.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "text_stats.py",
+            "bytes": 57
+          }
+        },
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "tests/test_public.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "tests/test_public.py",
+            "bytes": 81
+          }
+        },
+        {
+          "tool": "run_tests",
+          "args": {
+            "path": "tests"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "exit_code": 0,
+            "timed_out": false,
+            "stdout": ".                                                                        [100%]\n1 passed in 0.17s\n",
+            "stderr": "",
+            "duration_s": 1.485,
+            "test_path": "tests",
+            "passed": 1,
+            "failed": 0,
+            "errors": 0,
+            "skipped": 0,
+            "summary": "1 passed, 0 failed, 0 errors, 0 skipped",
+            "details": "",
+            "report": ".mas/test-results/60f885b23b754aac843d668bffbcebf2.xml"
+          }
+        }
+      ],
+      "duration_s": 4.563
+    },
+    {
+      "case": "git_only",
+      "repetition": 1,
+      "passed": true,
+      "failure_type": null,
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "result": {
+        "task_id": "acceptance-git_only",
+        "parent_id": "agent3-acceptance-v1",
+        "success": true,
+        "status": "completed",
+        "summary": "scripted offline observation",
+        "error": null,
+        "rounds": 1,
+        "duration_s": 2.218,
+        "artifacts": [
+          {
+            "agent_id": "coder",
+            "task_id": "acceptance-git_only",
+            "path": ".gitignore",
+            "sha256": "41c28307f2aeb7e0b6b8bf5533c702507004ca3b6c6e97928834a8385868f752",
+            "size": 112
+          },
+          {
+            "agent_id": "coder",
+            "task_id": "acceptance-git_only",
+            "path": "README.md",
+            "sha256": "da09583f146bc5f0d2f4fe42d43191ac41911e568bfc51c67034d38c11f2022c",
+            "size": 19
+          }
+        ],
+        "tests": null,
+        "git": {
+          "git_init": {
+            "ok": true,
+            "repo": "./.",
+            "branch": "main"
+          },
+          "git_diff": {
+            "ok": true,
+            "diff": ""
+          },
+          "git_commit": {
+            "ok": true,
+            "commit_sha": "2c4e3660325ee711f01691f397746395dd4983c9",
+            "worktree_fingerprint": "96fd9f191c53816fd2ef23fd85b1d0462eba8548ea88563d0982ec7975133e1c"
+          }
+        },
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "log": {
+          "ok": true,
+          "commits": [
+            {
+              "commit_sha": "2c4e3660325ee711f01691f397746395dd4983c9",
+              "message": "docs: seed"
+            }
+          ]
+        },
+        "status": {
+          "ok": true,
+          "status": "## main\n"
+        },
+        "branch": "main"
+      },
+      "actions": [
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "README.md"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "README.md",
+            "bytes": 18
+          }
+        },
+        {
+          "tool": "git_init",
+          "args": {
+            "repo": ".",
+            "branch": "main"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "repo": "./.",
+            "branch": "main"
+          }
+        },
+        {
+          "tool": "git_diff",
+          "args": {
+            "repo": ".",
+            "staged": false
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "diff": ""
+          }
+        },
+        {
+          "tool": "git_commit",
+          "args": {
+            "repo": ".",
+            "message": "docs: seed"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "commit_sha": "2c4e3660325ee711f01691f397746395dd4983c9",
+            "worktree_fingerprint": "96fd9f191c53816fd2ef23fd85b1d0462eba8548ea88563d0982ec7975133e1c"
+          }
+        }
+      ],
+      "duration_s": 3.531
+    },
+    {
+      "case": "missing_input",
+      "repetition": 1,
+      "passed": true,
+      "failure_type": null,
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "result": {
+        "task_id": "acceptance-missing_input",
+        "parent_id": "agent3-acceptance-v1",
+        "success": false,
+        "status": "needs_input",
+        "summary": "",
+        "error": "任务需要外部输入，已生成交接请求",
+        "rounds": 1,
+        "duration_s": 0.078,
+        "artifacts": [],
+        "tests": null,
+        "git": {},
+        "handoff": {
+          "source": "coder",
+          "target": "planner",
+          "task_id": "acceptance-missing_input",
+          "reason": "missing private API spec",
+          "needed_input": "spec.md"
+        },
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "handoff": {
+          "source": "coder",
+          "target": "planner",
+          "task_id": "acceptance-missing_input",
+          "reason": "missing private API spec",
+          "needed_input": "spec.md"
+        }
+      },
+      "actions": [
+        {
+          "tool": "request_handoff",
+          "args": {
+            "target": "planner",
+            "reason": "missing private API spec"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "handoff": {
+              "source": "coder",
+              "target": "planner",
+              "task_id": "acceptance-missing_input",
+              "reason": "missing private API spec",
+              "needed_input": "spec.md"
+            }
+          }
+        }
+      ],
+      "duration_s": 0.609
+    }
+  ],
+  "source_sha256": {
+    "src/mas/agents/coder.py": "e3b7a59500726edae4126f7072067415e2288e05c2dfc5e6fefe4eec669aaf8c",
+    "src/mas/agents/coder_models.py": "2fcf9e446c9f2961455fc022631e0747a774ccc588d791e18e5a6b8835460ff4",
+    "src/mas/tools/coder_support.py": "8d0b5c7cc8faaec1e1768e96684e680af61e11eeede7fbbd9237cf7bb554d591",
+    "src/mas/eval/coder_acceptance.py": "37c1d7b786d81acf7414d05a1532386d362cd73206e8a06fcf07a06c976902d6",
+    "scripts/evaluate_coder.py": "945d961900f12abb38d1fb8b7512eedfcb76289d121ea1b4abc10e0940e89ab5"
+  },
+  "pass_rate": 1.0
+}
