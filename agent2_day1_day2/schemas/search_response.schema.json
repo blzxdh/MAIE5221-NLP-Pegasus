@@ -112,6 +112,47 @@
           ],
           "minimum": 1,
           "maximum": 20
+        },
+        "configured_backend": {
+          "type": "string"
+        },
+        "backend_attempts": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "backend",
+              "status",
+              "code",
+              "message",
+              "duration_s"
+            ],
+            "properties": {
+              "backend": {
+                "type": "string",
+                "minLength": 1
+              },
+              "status": {
+                "enum": [
+                  "success",
+                  "no_results",
+                  "error"
+                ]
+              },
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "duration_s": {
+                "type": "number",
+                "minimum": 0
+              }
+            }
+          }
         }
       }
     }
