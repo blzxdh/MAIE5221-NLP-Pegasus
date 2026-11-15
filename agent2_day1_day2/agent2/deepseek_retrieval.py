@@ -3,6 +3,8 @@
 This adapter makes one authenticated request, with no retry or fetch fallback.
 It does not load .env files or pass a key to the sandbox worker. The read budget
 is cooperative: socket operations and OS name resolution can overrun it.
+The search credential is independent of the model provider: HKGAI may generate
+queries and summaries, but HKGAI_API_KEY is never sent to DeepSeek Search.
 """
 
 import json
@@ -85,7 +87,8 @@ class DeepSeekRetrievalAgent:
             return self._finish(response, started)
         key = self._api_key if self._api_key is not None else os.environ.get("DEEPSEEK_API_KEY", "")
         if not isinstance(key, str) or not key.strip():
-            response["errors"].append(_error("MISSING_API_KEY", "DEEPSEEK_API_KEY is required for local search."))
+            response["errors"].append(_error(
+                "MISSING_API_KEY", "DEEPSEEK_API_KEY is required for DeepSeek Search; HKGAI model credentials cannot authenticate this search service."))
             return self._finish(response, started)
         key = key.strip()
         if any(char.isspace() or ord(char) < 32 or ord(char) > 126 for char in key):

@@ -7,6 +7,7 @@ import math
 from time import perf_counter
 
 from .models import SearchRequest
+from .diagnostics import public_backend_diagnostics, safe_error_message
 from .ranking import canonical_url
 from .research_model import CamelResearchModel, ModelError
 from .retrieval import RetrievalAgent
@@ -154,6 +155,7 @@ class ResearchAgent:
             response['errors'].append({'code': 'MOCK_EVIDENCE_REJECTED', 'message': 'Research requires non-mock fetched pages.'})
             return
         response['metadata']['retrieval_status'] = status
+        response['metadata'].update(public_backend_diagnostics(metadata))
         rows, errors = retrieved.get('results'), retrieved.get('errors')
         if not isinstance(rows, list) or not isinstance(errors, list) or len(rows) > 20:
             raise ValueError('Invalid retrieval fields')
@@ -161,7 +163,8 @@ class ResearchAgent:
             code = error.get('code') if isinstance(error, Mapping) else None
             if not isinstance(code, str) or not code.isidentifier() or len(code) > 80:
                 code = 'RETRIEVAL_ERROR'
-            response['errors'].append({'code': code, 'message': 'A search candidate could not be retrieved.'})
+            message = error.get('message') if isinstance(error, Mapping) else None
+            response['errors'].append({'code': code, 'message': safe_error_message(message)})
         if status in {'error', 'no_results'}:
             if status == 'error' and not response['errors']:
                 response['errors'].append({'code': 'RETRIEVAL_ERROR', 'message': 'The retrieval stage failed.'})
