@@ -17,6 +17,7 @@ from agent2.research import ResearchAgent
 from agent2.history import HistoryStore
 from agent2.research_model import CamelResearchModel
 from agent2.ranking import canonical_url
+from agent2.diagnostics import DIAGNOSTIC_FIELDS, valid_backend_diagnostics
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..core.task_context import worker_task
@@ -77,7 +78,10 @@ def _valid_result(result):
     if not isinstance(errors, list) or any(not isinstance(e, dict) or set(e) != {"code", "message"}
             or not all(isinstance(e[k], str) for k in ("code", "message")) for e in errors):
         return False
-    if not isinstance(metadata, dict) or set(metadata) != {"model", "model_calls", "is_mock", "requested_top_k", "sources_used", "retrieval_status", "content_is_untrusted"}:
+    required_meta = {"model", "model_calls", "is_mock", "requested_top_k", "sources_used", "retrieval_status", "content_is_untrusted"}
+    if (not isinstance(metadata, dict) or not required_meta <= set(metadata)
+            or set(metadata) - required_meta - DIAGNOSTIC_FIELDS
+            or not valid_backend_diagnostics(metadata)):
         return False
     if (not isinstance(metadata["model"], str) or len(metadata["model"]) > 100
             or type(metadata["model_calls"]) is not int or not 0 <= metadata["model_calls"] <= 2
