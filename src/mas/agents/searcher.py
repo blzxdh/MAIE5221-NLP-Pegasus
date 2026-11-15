@@ -19,6 +19,7 @@ from agent2.research_model import CamelResearchModel
 from agent2.ranking import canonical_url
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
+from ..core.task_context import worker_task
 from ..llm import create_model
 from ..tools.search_tools import SearchTools
 from ..tools.search_sandbox import SandboxSearchBackend
@@ -176,6 +177,9 @@ class SearcherAgent(MasAgent):
     def execute_task(self, task) -> dict:
         """Execute an unwrapped research request, recording one truthful episode."""
         with self._run_lock:
+            identity = worker_task.get()
+            if identity is not None and isinstance(task, Mapping):
+                task = dict(task, task_id=identity.task_id)
             query = task.get("query", "") if isinstance(task, Mapping) else ""
             task_id = task.get("task_id", "") if isinstance(task, Mapping) else ""
             query = query if isinstance(query, str) else ""
@@ -183,7 +187,9 @@ class SearcherAgent(MasAgent):
             ep = None
             episode_error = False
             try:
-                ep = self.runtime.memory.start_episode(query[:500], task_id=task_id[:200] or None)
+                ep = self.runtime.memory.start_episode(
+                    query[:500], task_id=task_id[:200] or None,
+                    parent_id=identity.parent_id if identity else None)
             except Exception:
                 episode_error = True
             try:

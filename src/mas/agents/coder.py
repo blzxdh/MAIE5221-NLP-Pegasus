@@ -15,6 +15,7 @@ from camel.toolkits import FunctionTool
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
+from ..core.task_context import worker_task
 from ..memory.store import JsonlStore
 from ..results import ToolResult
 from ..tools.code_tools import CodeTools
@@ -147,7 +148,9 @@ class CoderAgent(MasAgent):
                 if _cancel_event is not None:
                     self.session.cancel_event = _cancel_event
                 self.last_result = None
-                self.current_task_id = f"coder-{uuid.uuid4().hex[:12]}"
+                identity = worker_task.get()
+                self.current_task_id = identity.task_id if identity else f"coder-{uuid.uuid4().hex[:12]}"
+                self.current_parent_id = identity.parent_id if identity else None
             try:
                 response = super().step(input_message, response_format)
             except _CoderStopped:
