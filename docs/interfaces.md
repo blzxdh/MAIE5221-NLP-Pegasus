@@ -121,6 +121,10 @@ task = run_task(wf, "高层任务", task_id="t-001")   # -> camel.tasks.Task（s
 
 ## 8. Agent 3 独立任务入口
 
-`CoderAgent.execute_task(CoderTask(...), max_rounds=3)` / `aexecute_task` 返回 `CoderTaskResult`。任务包含 task_id、parent_id、required_tools、输入文本和上下文；结果包含 success/status、tests/git、带 hash 的相对路径产物与 handoff。默认验收 `run_tests`；Git-only 任务显式传 `required_tools=("git_commit",)` 等目标。详细契约与示例见 [AGENT3.md](AGENT3.md)。
+`CoderAgent.execute_task(CoderTask(...), max_rounds=3)` / `aexecute_task` 返回 `CoderTaskResult`。任务包含 task_id、parent_id、required_tools、test_path、输入文本和上下文；结果包含 success/status、tests/git、带 hash 的相对路径产物与 handoff。默认验收 `run_tests`；Git-only 任务显式传 `required_tools=("git_commit",)` 等目标。状态为 completed、needs_input、budget_exhausted、cancelled 或 failed。详细契约与示例见 [AGENT3.md](AGENT3.md)。
+
+`from mas.orchestration.planner import PlannerCoder` 提供同步显式桥接：`dispatch(task)` 保存 needs_input 任务，`resume(task_id, inputs=..., context=...)` 生成新子任务续跑，parent_id 指向原任务，沿用工作区与验收目标。桥接器状态仅在内存中，调用方串行使用；不自动获取资料或转发给其他 agent。
+
+`coder.cancel_task()` / `bridge.cancel()` 为合作式取消。取消异步 `aexecute_task/astep` 时，先请求停止，再等待当前线程退出与工作区锁释放，最后抛 CancelledError；当前同步模型/工具操作仍受其超时约束，不强杀。取消与交接会阻止后续工具、模型调用和自动反思。接口与停点边界见 [AGENT3_ACCEPTANCE.md](AGENT3_ACCEPTANCE.md)。
 
 现有 `step/astep/clone` 兼容 CAMEL worker，默认按代码任务验收，输出的 `TaskResult.failed` 由真实工具证据决定。没有接管 Planner、消息转发或跨 agent 文件复制。

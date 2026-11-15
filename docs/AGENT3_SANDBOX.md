@@ -45,9 +45,9 @@ with AgentRuntime("coder") as rt:
 
 容器的惰性初始化、`exec_run(..., demux=True)` 与显式清理结构参考现有依赖 [CAMEL v0.2.90 DockerInterpreter](https://github.com/camel-ai/camel/blob/v0.2.90/camel/interpreters/docker_interpreter.py)，按 [Docker SDK containers 接口](https://docker-py.readthedocs.io/en/stable/containers.html) 实现。没有另建调度或记忆框架。
 
-此处容器隔离并不将 Policy 的命令正则变成完整权限系统。GitHub 推送审批 / 凭据、Agent 3 的客观成功判定、记忆反思与多 agent 产物交接仍属于后续任务。仓库中的历史 starter 审查报告保留原审查时的状态，本文件记录此次修复后的行为。
+此处容器隔离并不将 Policy 的命令正则变成完整权限系统。GitHub 推送审批 / 凭据、Agent 3 客观成功判定和显式交接现已实现，当前边界见 [AGENT3.md](AGENT3.md)；跨 agent 自动交接与产物复制仍待调用方接入。以下验证结果保留前置修复阶段的历史状态，本次环境检查见 [2026-11-15 复核](evidence/agent3-20261115/README.md)。
 
-## 本次验证结果（2026-11-03）
+## 历史验证结果（2026-11-03）
 
 - 已在本机启动 Docker Linux 引擎并成功构建 `maie5221-mas-sandbox:latest`。
 - 首轮执行器相关离线测试为 29 passed、1 skipped；随后增加 Git 审批只触发一次的回归用例，并纳入全量回归。
