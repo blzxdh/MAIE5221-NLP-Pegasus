@@ -39,6 +39,10 @@ _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_GUARD = threading.Lock()
 
 
+class _CoderStopped(Exception):
+    """在 CAMEL 下一次模型调用前结束当前回合。"""
+
+
 def _workspace_lock(rt):
     with _LOCK_GUARD:
         return _LOCKS.setdefault(str(rt.workspace.root), threading.RLock())
@@ -65,6 +69,7 @@ class CoderAgent(MasAgent):
                  + [FunctionTool(self.request_handoff)])
         super().__init__(runtime, system_message, tools=tools, model=model,
                          max_iteration=max_iteration, **kwargs)
+        self.session.stop_requested = lambda: bool(self.stop_event and self.stop_event.is_set())
         if self.model_backend.model_config_dict.get("stream", False):
             raise ValueError("Agent 3 当前要求非流式模型，以便在返回前完成客观验收")
 
@@ -85,6 +90,15 @@ class CoderAgent(MasAgent):
             })
             return {"ok": True, "handoff": self.session.handoff}
         return self.session.invoke("request_handoff", {"target": target, "reason": reason}, request)
+
+    def _get_model_response(self, *args, **kwargs):
+        # CAMEL 0.2.90 的 stop_event 在模型返回后才检查；在边界前额外检查。
+        if self.session.cancelled or self.session.handoff:
+            raise _CoderStopped('任务已取消或交接')
+        response = super()._get_model_response(*args, **kwargs)
+        if self.session.cancelled:
+            raise _CoderStopped('模型请求返回时任务已取消')
+        return response
 
     def _before(self, input_message):
         self._episode_start = len(self.session.actions)
@@ -119,17 +133,28 @@ class CoderAgent(MasAgent):
         if response is not None:
             response.info["tool_results"] = results
         success, result, error = self.judge_success(response, exc)
-        self._complete_episode(ep, success, result, error, response)
+        reflect = self.auto_reflect
+        try:
+            if self.session.cancelled or self.session.handoff:
+                self.auto_reflect = False
+            self._complete_episode(ep, success, result, error, response)
+        finally:
+            self.auto_reflect = reflect
 
-    def step(self, input_message, response_format=None):
+    def step(self, input_message, response_format=None, *, _cancel_event=None):
         with self._run_lock:
             if not self._in_task:
                 self.session.reset()
+                if _cancel_event is not None:
+                    self.session.cancel_event = _cancel_event
                 self.last_result = None
                 identity = worker_task.get()
                 self.current_task_id = identity.task_id if identity else f"coder-{uuid.uuid4().hex[:12]}"
                 self.current_parent_id = identity.parent_id if identity else None
-            response = super().step(input_message, response_format)
+            try:
+                response = super().step(input_message, response_format)
+            except _CoderStopped:
+                response = ChatAgentResponse(msgs=[], terminated=True, info={})
             success, _, error = self.judge_success(response, None)
             # Workforce 同时读取内容 / parsed。两者都由客观证据填充，模型不能伪报 failed=False。
             payload = {
@@ -145,7 +170,28 @@ class CoderAgent(MasAgent):
 
     async def astep(self, input_message, response_format=None):
         # 同一工作区的完整任务串行；阻塞锁放在线程内，不阻塞多 agent 的事件循环。
-        return await asyncio.to_thread(self.step, input_message, response_format)
+        cancel = threading.Event()
+        return await self._drain_on_cancel(asyncio.to_thread(
+            self.step, input_message, response_format, _cancel_event=cancel), cancel)
+
+    @staticmethod
+    async def _drain_on_cancel(operation, cancel):
+        worker = asyncio.create_task(operation)
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancel.set()
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            # 收尾异常已由 step/execute_task 记录；调用方仍应接收原取消信号。
+            if not worker.cancelled():
+                worker.exception()
+            raise
 
     def clone(self, with_memory: bool = False):
         new = type(self)(
@@ -168,7 +214,12 @@ class CoderAgent(MasAgent):
             new.reset()
         return new
 
-    def execute_task(self, task: CoderTask, *, max_rounds: int = 3) -> CoderTaskResult:
+    def cancel_task(self) -> None:
+        """合作式取消：当前操作收尾后拒绝新工具调用。"""
+        self.session.cancel_event.set()
+
+    def execute_task(self, task: CoderTask, *, max_rounds: int = 3,
+                     _cancel_event: threading.Event | None = None) -> CoderTaskResult:
         """独立运行 / Planner 对接入口；每轮复用工具证据，失败反馈后有界修复。"""
         if max_rounds < 1:
             raise ValueError("max_rounds 必须大于 0")
@@ -177,6 +228,8 @@ class CoderAgent(MasAgent):
                 raise RuntimeError("不能在一个 CoderAgent 上嵌套任务")
             self.reset()
             self.session.reset()
+            if _cancel_event is not None:
+                self.session.cancel_event = _cancel_event
             self._summary = ""
             self.last_result = None
             self._task, self._in_task = task, True
@@ -197,10 +250,13 @@ class CoderAgent(MasAgent):
                     "input_files": list(task.inputs),
                 }, ensure_ascii=False)
                 for rounds in range(1, max_rounds + 1):
+                    if self.session.cancelled:
+                        error = "任务已取消"
+                        break
                     response = self.step(prompt)
                     payload = response.info["coder_result"]
                     success, error = payload["success"], payload["error"]
-                    if success or self.session.handoff or self.session.exhausted:
+                    if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
                         break
                     prompt = json.dumps({
                         "instruction": "验收尚未通过；根据真实反馈修复，不必重复已成功的操作。",
@@ -227,7 +283,10 @@ class CoderAgent(MasAgent):
                                       "path": path, **metadata})
             except Exception as exc:
                 artifacts, success, error = [], False, redact(str(exc))
-            status = ("completed" if success else "needs_input" if self.session.handoff else
+            if self.session.cancelled:
+                success, error = False, "任务已取消"
+            status = ("cancelled" if self.session.cancelled else
+                      "completed" if success else "needs_input" if self.session.handoff else
                       "budget_exhausted" if not fatal_error and (
                           self.session.exhausted or rounds == max_rounds) else "failed")
             git = {a["tool"]: a["result"] for a in self.session.actions if a["tool"].startswith("git_")}
@@ -239,7 +298,9 @@ class CoderAgent(MasAgent):
             return result
 
     async def aexecute_task(self, task: CoderTask, *, max_rounds: int = 3) -> CoderTaskResult:
-        return await asyncio.to_thread(self.execute_task, task, max_rounds=max_rounds)
+        cancel = threading.Event()
+        return await self._drain_on_cancel(asyncio.to_thread(
+            self.execute_task, task, max_rounds=max_rounds, _cancel_event=cancel), cancel)
 
 
 def build_coder(rt: AgentRuntime, model=None) -> CoderAgent:

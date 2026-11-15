@@ -1,14 +1,19 @@
 # Agent 3：独立开发与多 Agent 对接
 
+2026-11-15：本版包含[固定验收、Planner 续跑与取消协议](AGENT3_ACCEPTANCE.md)。Docker 启动后真实集成 5/5、HKGAI 固定验收 4/4 通过，详见[最新实测](evidence/agent3-20261115-docker/README.md)；[初次复核](evidence/agent3-20261115/README.md)与[2026-11-11 基线](evidence/agent3-20261111/README.md)保留历史状态。真实 GitHub 工具推送验收仍待专用测试仓库；本项目开发分支的 Git 推送不属于该工具的验收。
+
 ## 本版更新
 
+- 新增修复已有代码、编写模块、Git-only、缺少输入四类固定验收，独立评测测试在 Coder 工作区外运行，记录修复前后测试哈希。
+- 新增 `PlannerCoder.dispatch/resume` 显式入口：等待输入后用新子任务续跑，保留已有工作区产物。没有改动 Workforce 自动拆分协议。
+- 新增合作式取消和交接停点：阻止后续工具、模型调用与自动反思；异步取消等待当前线程收尾并释放工作区锁。
 - `CoderTask.test_path` 参与程序化验收。测试结果记录实际目标。路径规范化后必须与任务指定目标一致，测试证据还必须对应当前工作区内容。
 - 新增回归用例。其他目录的测试即使通过也无法完成任务，`./required` 与 `required` 视为同一路径。
-- 课程 HKGAI 已通过工具调用和 Docker 单 Agent 实测。模型生成了行数统计函数，指定目录的两项测试通过。兼容接口需要填写课程网关的 API 基路径。本次实测使用带 `/v1` 的基路径。
+- 历史单任务中，课程 HKGAI 已通过工具调用和 Docker 实测：模型生成行数统计函数，指定目录的两项测试通过。兼容接口需要填写课程网关的 API 基路径，当时使用带 `/v1` 的地址。2026-11-11 四类固定验收则全部 API 超时，结果见基线证据。
 
 ## 已实现的范围
 
-Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工作区、Docker、Policy 和 JSON 记忆；没有引入另一套 agent 框架。API key 可以留空，离线测试使用 CAMEL StubModel 或脚本化假模型。真实自主推理需之后接入老师提供的 DeepSeek / HKGAI API。
+Agent 3 继续继承现有 CAMEL `MasAgent`，使用公共 `AgentRuntime` 的工作区、Docker、Policy 和 JSON 记忆；没有引入另一套 agent 框架。API key 可以留空，离线测试使用 CAMEL StubModel 或脚本化假模型。真实模型通过统一工厂接入课程 DeepSeek / HKGAI；2026-11-11 固定验收因 API 超时为 0/4，2026-11-15 恢复后为 4/4。两次均为小样本，不代表整体解题能力。
 
 代码 / 配置的读、列、写、Python 运行，JUnit pytest 验收，有限轮数的失败反馈与修复，以及本地 Git init、status、diff、commit、log、remote、公开仓库 clone 和审批后 push 均已有实现。文档输出仅允许 `.md/.txt`；源码允许 `.py`，项目文本配置允许 `.toml/.ini/.cfg/.json/.yaml/.yml` 和 `.gitignore`。
 
@@ -53,7 +58,7 @@ CLI 使用现有 `.env` 模型工厂；不提供真实 API 时不要把 stub 的
 
 ## 组员如何开始
 
-用现有 MAIE5221-NLP-Pegasus 克隆，在仓库根目录运行。评审本版可先执行 `git fetch origin`，再执行 `git switch --track origin/code_agent-validation`。若本地已有同名分支，直接执行 `git switch code_agent-validation`。
+用现有 MAIE5221-NLP-Pegasus 克隆，在仓库根目录运行。本地已有分支时执行 `git switch codex/agent3-acceptance-lifecycle`。本次按要求仅本地提交，尚未推送；分支后续发布后，其他组员再执行 `git fetch origin` 和 `git switch --track origin/codex/agent3-acceptance-lifecycle`。计划通过 PR 合入 `main`。
 
 启动 Docker 的 Linux 容器引擎后，可以用下面的命令验证代码、工具调用、pytest 和本地 Git 提交。这个演示使用脚本模型，组员可以在各自机器上复现。
 
@@ -98,11 +103,12 @@ with AgentRuntime("coder", approval_fn=console_approval) as runtime:
 - `completed`：所有要求的工具验收通过，代码 / Git 证据未过期。
 - `needs_input`：有结构化交接请求，等待外部输入；不计为完成。
 - `budget_exhausted`：达到工具、测试或修复轮数上限。
+- `cancelled`：收到合作式取消或 worker stop_event；不计为完成，当前操作收尾后拒绝新调用。
 - `failed`：模型、环境、输入或其他执行异常。
 
-模型可调用 `request_handoff(target, reason, needed_input)`，target 为 planner/searcher/filer/human。该工具只返回请求，由未来路由器转发；本次不直接实现其他 agent、群聊或自动发送消息。
+模型可调用 `request_handoff(target, reason, needed_input)`，target 为 planner/searcher/filer/human。该工具只返回请求；调用方读取请求并补充资料后可用 `PlannerCoder.resume` 续跑，不自动调用其他 agent 或发送消息。
 
-现有 `build_coder(rt, model)`、`step/astep/clone` 保留。普通 `step/astep` 默认按代码任务要求 `run_tests`，返回 CAMEL `ChatAgentResponse`，其文本和 parsed 都包含客观 `TaskResult(content, failed)`。Git-only 或多验收目标请使用 `execute_task/aexecute_task`，未来 Planner 可直接对接该入口；本次不改其他成员的 Planner。
+现有 `build_coder(rt, model)`、`step/astep/clone` 保留。普通 `step/astep` 默认按代码任务要求 `run_tests`，返回 CAMEL `ChatAgentResponse`，其文本和 parsed 都包含客观 `TaskResult(content, failed)`。Git-only 或多验收目标请使用 `execute_task/aexecute_task`。Planner 模块仅重导出 `PlannerCoder`，现有自动调度行为保持原样；显式续跑示例见[接口说明](AGENT3_ACCEPTANCE.md#planner-显式接口)。
 
 ### 协作时如何传递任务和产物
 
@@ -111,9 +117,9 @@ with AgentRuntime("coder", approval_fn=console_approval) as runtime:
 | Planner | 生成唯一的 `task_id` 并带上 `parent_id`。同步入口用 `execute_task`，异步入口用 `aexecute_task`。明确 `required_tools` 和 `test_path`。仅提交的任务可用 `required_tools=("git_commit",)`。 |
 | Searcher | 把带来源链接的短摘要交给 Planner，放进 `context`。可直接用的短文本按相对路径放进 `inputs`，例如 `inputs={"spec.md": "..."}`。 |
 | Filer | 由调用方读取 `artifacts` 清单。将相对路径解析到生产方工作区，校验 SHA-256 后，再复制到接收方工作区。 |
-| 任务发起人 | 遇到 `needs_input` 时查看 `handoff.target`、`reason` 和 `needed_input`。补齐资料后重新提交任务，用 `parent_id` 关联上一轮。 |
+| 任务发起人 | 遇到 `needs_input` 时查看 `handoff.target`、`reason` 和 `needed_input`。使用同一 `PlannerCoder` 实例的 `resume(task_id, inputs=...)` 补齐资料，以新 task_id 和指向上一轮的 parent_id 续跑。 |
 
-单机可通过 `AgentRuntime("coder", data_root=...)` 为独立演示或不同任务批次指定数据根。调用方负责选择任务工作区并收集产物。工作区根可从 `runtime.workspace.root` 取得，`artifacts[].path` 和 `tests.report` 均相对于该根。输出结果的 `success` 用于判定是否完成，`summary` 供人阅读。自动交接路由和跨 Agent 文件复制仍由调用方接入。
+单机可通过 `AgentRuntime("coder", data_root=...)` 为独立演示或不同任务批次指定数据根。调用方负责选择任务工作区并收集产物。工作区根可从 `runtime.workspace.root` 取得，`artifacts[].path` 和 `tests.report` 均相对于该根。输出结果的 `success` 用于判定是否完成，`summary` 供人阅读。桥接器状态仅保存在内存中，适合同一调用方串行使用；自动交接路由、持久化恢复和跨 Agent 文件复制仍由调用方接入。
 
 ## 成功判定与修复边界
 
@@ -139,9 +145,9 @@ with AgentRuntime("coder", approval_fn=console_approval) as runtime:
 
 工具真实成败写入公共 episodes.jsonl；任务级结果写入 `data/memory/coder/coder_tasks.jsonl`，包含父子 task_id、耗时、测试和产物。没有替代组员负责的反思 / 进化模块。
 
-每个 clone 有独立 CoderSession、工具、预算和测试状态。同一工作区的任务串行，避免并行 clone 的写文件 / Git 操作互相覆盖；不同 agent 的工作区仍可并行。async 接口将整个同步工作放到线程中，不阻塞其他 agent 的事件循环。外部协程取消不会强杀正在进行的同步模型请求；当前操作受执行器超时 / 模型自身超时约束，工作区锁会持续到实际执行结束。后续调度器若需即时取消，应补专门的取消协议，不能只靠取消 await。
+每个 clone 有独立 CoderSession、工具、预算和测试状态。同一工作区的任务串行，避免并行 clone 的写文件 / Git 操作互相覆盖；不同 agent 的工作区仍可并行。async 接口将整个同步工作放到线程中，不阻塞其他 agent 的事件循环。取消 `aexecute_task/astep` 会设置该调用独有的停止事件，等待当前操作与线程收尾、释放工作区锁后再抛出 `CancelledError`；不会强杀同步模型请求，等待时间受当前模型 / 执行器超时约束。同步入口可用 `cancel_task()`，worker stop_event 同样生效。交接与取消均阻止后续工具、模型调用和自动反思。
 
-底座的其他待办、全体 agent 的消息路由、产物复制服务，以及老师 API 的真实调用效果不属于本次已完成范围。
+全体 agent 的自动交接路由、产物复制服务和跨成员在线联调仍不属于本次已完成范围；真实模型当前仅完成四类小任务的单次固定验收。
 
 Agent 3 当前要求非流式模型，确保输出之前已完成工具验收；clone 保留 Workforce 的 pause/stop 控制对象，同时重建自己的任务状态与工具。
 
@@ -149,7 +155,7 @@ Agent 3 当前要求非流式模型，确保输出之前已完成工具验收；
 
 ```powershell
 # 离线：假模型 + 真实本地 Python/pytest/Git，临时 bare remote，无网络。
-./.venv/Scripts/python.exe -X utf8 -m pytest -q tests/test_coder_tools.py tests/test_coder_agent.py tests/test_git_transport.py
+./.venv/Scripts/python.exe -X utf8 -m pytest -q tests/test_coder_tools.py tests/test_coder_agent.py tests/test_git_transport.py tests/test_coder_acceptance.py tests/test_coder_lifecycle.py tests/test_coder_planner.py
 
 # 显式开启真实 Docker：完整工具闭环、独立 bundle 传输；不访问外部 GitHub。
 $env:MAS_DOCKER_TESTS = '1'
@@ -157,7 +163,9 @@ $env:MAS_DOCKER_TESTS = '1'
 Remove-Item Env:MAS_DOCKER_TESTS
 ```
 
-## 本次验证结果（2026-11-03）
+## 历史验证结果（2026-11-03）
+
+以下保留当时结果；本次状态以 [2026-11-15 最新实测](evidence/agent3-20261115-docker/README.md)为准。
 
 - 全量回归：86 passed、1 failed、3 skipped。唯一失败为原有 Windows 符号链接创建权限测试（WinError 1314），尚未执行到越界断言；未改变系统权限或关闭该测试。
 - 收尾修改后的 Agent 3 专项回归：36 passed，覆盖 JUnit 各种结果、过期证据、预算、真实本地 Git / bare remote、凭据脱敏、修复循环、交接、CAMEL 实际工具调用、worker clone 和同工作区串行。

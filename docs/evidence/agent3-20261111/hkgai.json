@@ -1,0 +1,231 @@
+{
+  "suite": "agent3-acceptance-v1",
+  "provider": "hkgai",
+  "model": "t2_hkgai-v3_fp8_1m_e7",
+  "temperature": 0.2,
+  "timeout_s": 60,
+  "max_retries": 0,
+  "max_rounds": 3,
+  "auto_reflect": false,
+  "backend": "docker",
+  "started_at": "2026-11-11T10:22:35.676842+00:00",
+  "revision": "8103e93f9f341bc0c5c0e551db8e214984f20324",
+  "diff_sha256": "b1c1cb486dbabeae6fbe2b1945e97e6daced2047c33ddec5b8781b548e7c89a5",
+  "cases": [
+    {
+      "case": "repair",
+      "repetition": 1,
+      "passed": false,
+      "failure_type": "model_api",
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "before": {
+        "ok": false,
+        "exit_code": 1,
+        "timed_out": false,
+        "stdout": "F                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________________ test_mean ___________________________________\n\n    def test_mean():\n>       assert mean([1, 2]) == 1.5\nE       assert 1 == 1.5\nE        +  where 1 = mean([1, 2])\n\ntests/test_evaluator.py:3: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_evaluator.py::test_mean - assert 1 == 1.5\n1 failed in 0.15s\n",
+        "stderr": "",
+        "duration_s": 1.375,
+        "test_path": "tests",
+        "passed": 0,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0,
+        "summary": "0 passed, 1 failed, 0 errors, 0 skipped",
+        "details": "def test_mean():\n>       assert mean([1, 2]) == 1.5\nE       assert 1 == 1.5\nE        +  where 1 = mean([1, 2])\n\ntests/test_evaluator.py:3: AssertionError",
+        "report": ".mas/test-results/793970cf67134294bf9a32749a926f3c.xml",
+        "test_sha256": "65394146fbce6268049032e04e535a9f0beda218118f80605e83d25bcaaa1cc8"
+      },
+      "result": {
+        "task_id": "acceptance-repair",
+        "parent_id": "agent3-acceptance-v1",
+        "success": false,
+        "status": "failed",
+        "summary": "",
+        "error": "APITimeoutError: Request timed out.",
+        "rounds": 1,
+        "duration_s": 26.171,
+        "artifacts": [],
+        "tests": null,
+        "git": {},
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "ok": false,
+        "exit_code": 1,
+        "timed_out": false,
+        "stdout": "F                                                                        [100%]\n=================================== FAILURES ===================================\n__________________________________ test_mean ___________________________________\n\n    def test_mean():\n>       assert mean([1, 2]) == 1.5\nE       assert 1 == 1.5\nE        +  where 1 = mean([1, 2])\n\ntests/test_evaluator.py:3: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_evaluator.py::test_mean - assert 1 == 1.5\n1 failed in 0.12s\n",
+        "stderr": "",
+        "duration_s": 1.375,
+        "test_path": "tests",
+        "passed": 0,
+        "failed": 1,
+        "errors": 0,
+        "skipped": 0,
+        "summary": "0 passed, 1 failed, 0 errors, 0 skipped",
+        "details": "def test_mean():\n>       assert mean([1, 2]) == 1.5\nE       assert 1 == 1.5\nE        +  where 1 = mean([1, 2])\n\ntests/test_evaluator.py:3: AssertionError",
+        "report": ".mas/test-results/229af51611544da69fcdb3099397a14b.xml",
+        "test_sha256": "65394146fbce6268049032e04e535a9f0beda218118f80605e83d25bcaaa1cc8"
+      },
+      "actions": [
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "stats.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "stats.py",
+            "bytes": 44
+          }
+        },
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "tests/test_public.py"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "tests/test_public.py",
+            "bytes": 71
+          }
+        }
+      ],
+      "duration_s": 31.125
+    },
+    {
+      "case": "new_module",
+      "repetition": 1,
+      "passed": false,
+      "failure_type": "model_api",
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "result": {
+        "task_id": "acceptance-new_module",
+        "parent_id": "agent3-acceptance-v1",
+        "success": false,
+        "status": "failed",
+        "summary": "",
+        "error": "APITimeoutError: Request timed out.",
+        "rounds": 1,
+        "duration_s": 23.25,
+        "artifacts": [],
+        "tests": null,
+        "git": {},
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "ok": false,
+        "exit_code": 2,
+        "timed_out": false,
+        "stdout": "\n==================================== ERRORS ====================================\n___________________ ERROR collecting tests/test_evaluator.py ___________________\nImportError while importing test module '/workspace/tests/test_evaluator.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_evaluator.py:1: in <module>\n    from text_stats import count_lines\nE   ModuleNotFoundError: No module named 'text_stats'\n=========================== short test summary info ============================\nERROR tests/test_evaluator.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.17s\n",
+        "stderr": "",
+        "duration_s": 1.516,
+        "test_path": "tests",
+        "passed": 0,
+        "failed": 0,
+        "errors": 1,
+        "skipped": 0,
+        "summary": "0 passed, 0 failed, 1 errors, 0 skipped",
+        "details": "ImportError while importing test module '/workspace/tests/test_evaluator.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/local/lib/python3.12/importlib/__init__.py:90: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntests/test_evaluator.py:1: in <module>\n    from text_stats import count_lines\nE   ModuleNotFoundError: No module named 'text_stats'",
+        "report": ".mas/test-results/6d6b3e3b7f5546dbb148a3023034c677.xml",
+        "test_sha256": "ede2e477120517a3083b6a47df17e5c1ad41367b06ccf31dfa5bec2385a872cf"
+      },
+      "actions": [],
+      "duration_s": 25.813
+    },
+    {
+      "case": "git_only",
+      "repetition": 1,
+      "passed": false,
+      "failure_type": "model_api",
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "result": {
+        "task_id": "acceptance-git_only",
+        "parent_id": "agent3-acceptance-v1",
+        "success": false,
+        "status": "failed",
+        "summary": "",
+        "error": "APITimeoutError: Request timed out.",
+        "rounds": 1,
+        "duration_s": 22.671,
+        "artifacts": [
+          {
+            "agent_id": "coder",
+            "task_id": "acceptance-git_only",
+            "path": "README.md",
+            "sha256": "da09583f146bc5f0d2f4fe42d43191ac41911e568bfc51c67034d38c11f2022c",
+            "size": 19
+          }
+        ],
+        "tests": null,
+        "git": {},
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "git": {}
+      },
+      "actions": [
+        {
+          "tool": "write_code",
+          "args": {
+            "path": "README.md"
+          },
+          "ok": true,
+          "result": {
+            "ok": true,
+            "path": "README.md",
+            "bytes": 18
+          }
+        }
+      ],
+      "duration_s": 23.203
+    },
+    {
+      "case": "missing_input",
+      "repetition": 1,
+      "passed": false,
+      "failure_type": "model_api",
+      "rounds": 1,
+      "repair_rounds": 0,
+      "test_retries": 0,
+      "result": {
+        "task_id": "acceptance-missing_input",
+        "parent_id": "agent3-acceptance-v1",
+        "success": false,
+        "status": "failed",
+        "summary": "",
+        "error": "APITimeoutError: Request timed out.",
+        "rounds": 1,
+        "duration_s": 21.562,
+        "artifacts": [],
+        "tests": null,
+        "git": {},
+        "handoff": null,
+        "agent_id": "coder"
+      },
+      "evaluation": {
+        "handoff": null
+      },
+      "actions": [],
+      "duration_s": 22.141
+    }
+  ],
+  "source_sha256": {
+    "src/mas/agents/coder.py": "c4182ab675f5d6f39f7bd96d3ca3c72a97187c9c87eabac8c742aad07ee82e7d",
+    "src/mas/agents/coder_models.py": "2fcf9e446c9f2961455fc022631e0747a774ccc588d791e18e5a6b8835460ff4",
+    "src/mas/tools/coder_support.py": "8d0b5c7cc8faaec1e1768e96684e680af61e11eeede7fbbd9237cf7bb554d591",
+    "src/mas/eval/coder_acceptance.py": "99c8f2324c6d56f38b38eccc5a4f15fddbc3ffe04f9884a1483c6f60ff11a76e",
+    "scripts/evaluate_coder.py": "d030369ff1827fd9b54485975e33a4f6694ab57245749e36935ff0761eaa5e2d"
+  },
+  "pass_rate": 0.0
+}

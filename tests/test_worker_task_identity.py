@@ -1,10 +1,14 @@
 """Planner 分派、真实 CAMEL worker 和各 Agent 的经历必须关联同一任务。"""
 import asyncio
 import json
+import threading
 
 import pytest
 from camel.tasks import Task
 from camel.tasks.task import TaskState
+from camel.agents import ChatAgent
+from camel.messages import BaseMessage
+from camel.responses import ChatAgentResponse
 
 from mas.agents.coder import build_coder
 from mas.agents.searcher import build_searcher, failure_result
@@ -91,6 +95,58 @@ def test_coder_does_not_replace_dispatched_task_id():
     agent.step("private task")
     private = agent.runtime.memory.list_episodes()[-1]
     assert private.task_id != "assigned-code" and private.parent_id is None
+
+
+@pytest.mark.parametrize("pool", [True, False])
+def test_dispatched_coder_keeps_cancellation_behavior(pool, monkeypatch):
+    """任务身份扩展不能吞掉 main 新增的取消停点。"""
+    stop = threading.Event()
+    agent = build_coder(AgentRuntime("coder"), model=create_model("stub"))
+    agent.stop_event = stop
+    node = TaskAwareWorker("coder", agent, use_agent_pool=pool)
+    observations = []
+
+    def cancel_during_step(actual, *args, **kwargs):
+        observations.append((actual.current_task_id, actual.current_parent_id))
+        stop.set()
+        blocked = actual.code_tools.write_code("late.py", "pass")
+        assert not blocked["ok"]
+        return ChatAgentResponse(msgs=[BaseMessage.make_assistant_message("Coder", "stopped")],
+                                 terminated=False, info={})
+
+    monkeypatch.setattr(ChatAgent, "step", cancel_during_step)
+    task = Task(id="stopped-child", content="code", parent=Task(id="goal", content="goal"))
+    assert asyncio.run(node._process_task(task, [])) == TaskState.FAILED
+    assert observations == [("stopped-child", "goal")]
+    episode = agent.runtime.memory.list_episodes()[-1]
+    assert (episode.task_id, episode.parent_id) == ("stopped-child", "goal")
+    assert not agent.runtime.workspace.resolve("late.py").exists()
+    assert worker_task.get() is None
+    if pool:
+        assert all(a.current_task_id is None and a.current_parent_id is None
+                   for a in node.agent_pool._available_agents)
+
+
+def test_dispatched_coder_handoff_stops_without_losing_identity():
+    from scripts.smoke_coder import ScriptedCoderModel
+
+    model = ScriptedCoderModel([
+        ("request_handoff", {"target": "planner", "reason": "missing API", "needed_input": "spec.md"}),
+        ("write_code", {"path": "late.py", "code": "pass"}),
+    ])
+    agent = build_coder(AgentRuntime("coder"), model=model)
+    node = TaskAwareWorker("coder", agent)
+    task = Task(id="handoff-child", content="use API", parent=Task(id="goal", content="goal"))
+    assert asyncio.run(node._process_task(task, [])) == TaskState.FAILED
+    assert model.calls == 1
+    result = json.loads(task.result)
+    assert result["task_id"] == result["handoff"]["task_id"] == "handoff-child"
+    episode = agent.runtime.memory.list_episodes()[-1]
+    assert (episode.task_id, episode.parent_id) == ("handoff-child", "goal")
+    assert not agent.runtime.workspace.resolve("late.py").exists()
+    assert worker_task.get() is None
+    assert all(a.current_task_id is None and a.current_parent_id is None
+               for a in node.agent_pool._available_agents)
 
 
 def test_searcher_propagates_ids_into_research_and_episode():

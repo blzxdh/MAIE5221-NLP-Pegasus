@@ -80,9 +80,15 @@ class CoderSession:
             raise ValueError("工具和测试预算必须大于 0")
         self.rt, self.max_actions, self.max_test_runs = rt, max_actions, max_test_runs
         self.lock = threading.RLock()
+        self.stop_requested = lambda: False
         self.reset()
 
+    @property
+    def cancelled(self) -> bool:
+        return self.cancel_event.is_set() or bool(self.stop_requested())
+
     def reset(self) -> None:
+        self.cancel_event = threading.Event()
         self.actions: list[dict] = []
         self.tests: dict | None = None
         self.test_fingerprint: str | None = None
@@ -92,6 +98,9 @@ class CoderSession:
 
     def invoke(self, tool: str, args: dict, operation: Callable[[], dict]) -> dict:
         with self.lock:
+            if self.cancelled or self.handoff:
+                return {"ok": False, "error": "任务已取消或已交接，停止接收工具调用",
+                        "cancelled": self.cancelled}
             if len(self.actions) >= self.max_actions:
                 self.exhausted = True
                 return {"ok": False, "error": "工具调用预算已耗尽", "budget_exhausted": True}
@@ -107,6 +116,8 @@ class CoderSession:
             return result
 
     def check(self, required: tuple[str, ...] = (), *, test_path: str | None = None) -> tuple[bool, str | None]:
+        if self.cancelled:
+            return False, "任务已取消"
         if self.handoff:
             return False, "任务需要外部输入，已生成交接请求"
         if self.exhausted:

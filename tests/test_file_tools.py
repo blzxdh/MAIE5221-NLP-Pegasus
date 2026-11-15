@@ -197,9 +197,11 @@ def test_atomic_writes_use_independent_temporary_files(tools, monkeypatch):
     rt, t = tools
     barrier = threading.Barrier(2, timeout=5)
     replace = os.replace
+    first_attempt = threading.local()
 
     def concurrent_replace(source, destination):
-        if destination == rt.workspace.root / "a.md":
+        if destination == rt.workspace.root / "a.md" and not getattr(first_attempt, "started", False):
+            first_attempt.started = True
             barrier.wait()
         return replace(source, destination)
 
@@ -209,4 +211,50 @@ def test_atomic_writes_use_independent_temporary_files(tools, monkeypatch):
         results = list(pool.map(lambda content: t.write_file("a.md", content), contents))
     assert all(not result.startswith("ERROR:") for result in results)
     assert t.read_file("a.md", max_chars=0) in contents
+    assert not list(rt.workspace.root.rglob("*.tmp"))
+
+
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_atomic_write_retries_transient_windows_replace_error(tools, monkeypatch, winerror):
+    rt, t = tools
+    assert t.write_file("a.md", "original").startswith("已创建")
+    replace = os.replace
+    attempts = []
+
+    def temporarily_busy(source, destination):
+        if destination == rt.workspace.root / "a.md":
+            attempts.append(source)
+            if len(attempts) == 1:
+                error = PermissionError("simulated Windows replacement contention")
+                error.winerror = winerror
+                raise error
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", temporarily_busy)
+    assert t.write_file("a.md", "replacement").startswith("已覆盖")
+    assert t.read_file("a.md") == "replacement"
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "original"
+    assert len(attempts) == 2
+    assert not list(rt.workspace.root.rglob("*.tmp"))
+
+
+def test_atomic_write_persistent_windows_denial_is_bounded(tools, monkeypatch):
+    rt, t = tools
+    t.write_file("a.md", "original")
+    replace = os.replace
+    attempts = []
+
+    def always_busy(source, destination):
+        if destination == rt.workspace.root / "a.md":
+            attempts.append(source)
+            error = PermissionError("simulated persistent Windows denial")
+            error.winerror = 5
+            raise error
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", always_busy)
+    assert t.write_file("a.md", "replacement").startswith("ERROR:")
+    assert len(attempts) == 3
+    assert t.read_file("a.md") == "original"
+    assert t.read_file(f"{BACKUP_DIR}/a.md") == "original"
     assert not list(rt.workspace.root.rglob("*.tmp"))

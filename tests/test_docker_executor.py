@@ -209,7 +209,8 @@ def test_desktop_socket_selected_without_default_socket(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "is_socket", lambda self: True)
     monkeypatch.setenv("GITHUB_TOKEN", "not-part-of-docker-connection")
     environment = _docker_environment()
-    assert environment == {"DOCKER_HOST": f"unix://{tmp_path}/.docker/run/docker.sock"}
+    expected_socket = tmp_path / ".docker" / "run" / "docker.sock"
+    assert environment == {"DOCKER_HOST": f"unix://{expected_socket}"}
 
 
 def test_explicit_docker_host_is_preserved(monkeypatch):
