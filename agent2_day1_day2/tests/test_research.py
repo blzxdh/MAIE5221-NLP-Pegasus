@@ -110,11 +110,15 @@ class ResearchTests(unittest.TestCase):
         reader.run.assert_not_called()
 
     def test_empty_search_is_no_results_and_does_not_summarize(self):
-        result, model, _ = self.run_pipeline(response=retrieval([], 'no_results'))
+        model = ScriptedModel('{"query":"agent memory papers"}', '{"query":"agent memory"}')
+        reader = Mock()
+        reader.run.return_value = retrieval([], 'no_results')
+        result = ResearchAgent(model, reader).run({'query': 'Find agent memory research'})
         self.assertEqual(result['status'], 'no_results')
         self.assertEqual(result['evidence_summary'], [])
         self.assertEqual(result['sources'], [])
-        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(reader.run.call_count, 2)
 
     def test_retrieval_failure_does_not_invent_summary_or_expose_error(self):
         response = retrieval([], 'error', [{'code': 'DNS_ERROR', 'message': 'secret-token'}])

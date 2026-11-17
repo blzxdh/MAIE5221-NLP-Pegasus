@@ -58,7 +58,7 @@ def test_error_survives_research_and_metadata_does_not_mutate_input():
     assert result["metadata"]["backend"] == "brave"
     assert "fixture-" not in json.dumps(result)
     assert returned == before
-    assert model.complete.call_count == 1
+    assert model.complete.call_count == 2
 
 
 def test_normalized_page_error_reaches_research_without_raw_transport_detail():
