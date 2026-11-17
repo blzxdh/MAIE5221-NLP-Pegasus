@@ -1,6 +1,6 @@
 # Agent2：Day 1–8 搜索、证据总结与检索经验
 
-这是 MAIE5221 NLP Pegasus 的 Agent2 模块。现有流程为：生成查询 → 搜索 → 读取正文 → 去重排序 → 输出带来源的证据摘要。代码继续放在 `agent2_day1_day2/`，保留原来的搜索和正文读取接口；分支为 `agent2-web-search`，对应草稿 [PR #4](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/4)。
+这是 MAIE5221 NLP Pegasus 的 Agent2 模块。现有流程为：生成查询 → 搜索 → 读取正文 → 去重排序 → 输出带来源的证据摘要。代码继续放在 `agent2_day1_day2/`，保留原来的搜索和正文读取接口；当前期中联测修复位于 `fix/agent2-midterm`，对应 [PR #17](https://github.com/blzxdh/MAIE5221-NLP-Pegasus/pull/17)。
 
 Day 5–6 增加模型查询、证据总结和 Agent1/CAMEL 委派。Day 7–8 增加持久检索历史、同相关性候选的经验排序、有限重试及容器检索 worker。
 
@@ -40,7 +40,7 @@ python -m pip install -e ".[dev]"
 python -m agent2 --query "multi agent memory research" --top-k 3
 ```
 
-搜索默认固定使用 DuckDuckGo，适配器针对 `ddgs==9.16.1`。未启用或无效的 backend 返回 `INVALID_CONFIG`，不会自动换引擎。HTTP 429 返回 `RATE_LIMITED`，403 返回 `HTTP_FORBIDDEN`，其他非 200 状态（包括 202）返回 `HTTP_ERROR`，这些响应不自动重试。HTTP 200 仍可能因未解析到结果返回 `no_results`，不代表网上没有相关资料；错误输出不包含响应正文、代理地址或凭据。
+搜索默认在总时间预算内依次尝试 DuckDuckGo、Brave、Yahoo、Startpage，适配器针对 `ddgs==9.16.1`；显式指定单个 backend 时不会切换。未启用或无效的 backend 返回 `INVALID_CONFIG`。HTTP 429 返回 `RATE_LIMITED`，403 返回 `HTTP_FORBIDDEN`，其他非 200 状态（包括 202）返回 `HTTP_ERROR`；auto 模式保留各后端的尝试状态、错误代码和耗时。HTTP 200 仍可能因未解析到结果返回 `no_results`，不代表网上没有相关资料；底层错误信息会限长并脱敏，不包含响应正文、代理地址或凭据。
 
 搜索并读取正文、去重和排序（v1.1，不调用 LLM）：
 
@@ -154,7 +154,7 @@ Day 7、Day 8 是原计划的阶段名称，实现日期为 2026-11-08。
 .\.venv\Scripts\python.exe .\scripts\run_agent2_deepseek.py --query "What is retrieval-augmented generation (RAG)?" --top-k 2
 ```
 
-此入口加载当前项目根目录的 `.env`，最多调用两次研究模型和一次搜索接口；会产生所用服务的正常费用。搜索不自动重试，也不自动改用其他供应商。`STATUS: success`、非零 `SOURCES`、非空 `SUMMARY`、`IS_MOCK: False` 和空 `ERRORS` 表示这一次完整执行成功。`no_results` 或 `partial_success` 需要按实际输出判断，不能作为完整通过。加 `--json` 可查看全部结果。
+此入口加载当前项目根目录的 `.env`，正常调用两次研究模型；查询阶段最多尝试两次、摘要阶段最多三次，总计最多五次，失败尝试也计数。检索只执行一次，摘要修复复用已有来源；会产生所用服务的正常费用。搜索不自动重试，也不自动改用其他供应商。`STATUS: success`、非零 `SOURCES`、非空 `SUMMARY`、`IS_MOCK: False` 和空 `ERRORS` 表示这一次完整执行成功。`no_results` 或 `partial_success` 需要按实际输出判断，不能作为完整通过。加 `--json` 可查看全部结果。
 
 实现复用 `ResearchAgent` 的查询生成、总结及引用编号校验；DeepSeek 检索词限制为 128 字符，问题仍可为 500 字符。只使用 API 的 `content` 字段作为正文，不将 `summary` 或 `snippet` 当作原文。每次最多返回 5 个来源，各自最多保留 4000 字符，HTTP 响应读取上限为 4 MiB；正文缺失、响应过大、请求失败均返回明确错误。
 
