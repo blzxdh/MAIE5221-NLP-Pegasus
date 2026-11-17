@@ -160,7 +160,7 @@
         "model_calls": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 2
+          "maximum": 5
         },
         "is_mock": {
           "type": "boolean"
