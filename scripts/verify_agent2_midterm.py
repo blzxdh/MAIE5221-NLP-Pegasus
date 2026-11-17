@@ -82,8 +82,10 @@ class ObservedResearch:
     def run(self, task):
         result = self.engine.run(task)
         meta = result.get('metadata', {})
+        task_id = result.get('task_id', '')
         codes = [e.get('code', '') for e in result.get('errors', []) if isinstance(e, dict)]
         self.attempts.append({
+            'task_id': task_id[:200] if isinstance(task_id, str) else '',
             'status': result.get('status') if result.get('status') in
                       {'success', 'partial_success', 'error', 'no_results'} else 'invalid',
             'is_mock': meta.get('is_mock') is not False,
@@ -97,6 +99,19 @@ class ObservedResearch:
             'errors': [c for c in codes if isinstance(c, str) and re.fullmatch(r'[A-Z_]{1,80}', c)],
         })
         return result
+
+
+def final_research_attempts(replies, attempts):
+    """Match final evidence to the actual private or delegated task IDs."""
+    latest = {a['task_id']: a for a in attempts if a.get('task_id')}
+    required = set()
+    for reply in replies:
+        if reply.channel.startswith('private:'):
+            required.add(reply.task_id)
+        elif reply.channel == 'group':
+            required.update(s['id'] for s in reply.subtasks
+                            if s.get('worker') == 'searcher' and s.get('state') == 'DONE')
+    return [latest.get(task_id) for task_id in sorted(required)]
 
 
 def configuration(provider):
@@ -142,8 +157,10 @@ def run_live(args, report):
             replies.extend(router.handle('Delegate the following research to searcher: ' + args.query))
             replies.extend(router.handle(FOLLOWUP))
         attempts = observed.attempts
-        all_cited = bool(attempts) and all(a['status'] == 'success' and not a['is_mock']
-                       and a['sources'] > 0 and a['findings'] > 0 for a in attempts)
+        final_attempts = final_research_attempts(replies, attempts)
+        all_cited = bool(final_attempts) and all(a is not None
+                       and a['status'] in {'success', 'partial_success'} and not a['is_mock']
+                       and a['sources'] > 0 and a['findings'] > 0 for a in final_attempts)
         # A fluent Planner answer with no searcher assignment is not a passing smoke.
         grouped = [r for r in replies if r.channel == 'group']
         group_delegated = all(any(s.get('worker') == 'searcher' and s.get('state') == 'DONE'
@@ -151,6 +168,8 @@ def run_live(args, report):
         report.update(status='passed' if all_cited and group_delegated
                       and all(r.success is True for r in replies) else 'failed',
                       metrics=chat_metrics(router.history), research_attempts=attempts,
+                      completed_with_warnings=sum(a is not None and a['status'] == 'partial_success'
+                                                  for a in final_attempts),
                       group_searcher_assignment_verified=group_delegated,
                       run_id=run_id, live_attempted=True)
 

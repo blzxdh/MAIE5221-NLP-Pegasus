@@ -1,6 +1,8 @@
 """为 CAMEL 实际借出的 worker 实例绑定子任务身份。"""
 from __future__ import annotations
 
+import json
+
 from camel.societies.workforce import Workforce
 from camel.societies.workforce.single_agent_worker import SingleAgentWorker
 
@@ -32,6 +34,21 @@ class TaskAwareWorker(SingleAgentWorker):
 
 
 class TaskAwareWorkforce(Workforce):
+    def _analyze_task(self, task, *, for_failure, error_message=None):
+        if not for_failure:
+            from ..agents.searcher import _successful
+            from .chat import format_result_text
+
+            try:
+                result = json.loads(task.result or '')
+            except (TypeError, ValueError):
+                result = None
+            if isinstance(result, dict) and _successful(result):
+                # The judge receives the findings and source links. Raw page
+                # bodies stay in the original Task for dependency handoffs.
+                task = task.model_copy(update={'result': format_result_text(task.result)})
+        return super()._analyze_task(task, for_failure=for_failure, error_message=error_message)
+
     def add_single_agent_worker(self, *args, **kwargs):
         result = super().add_single_agent_worker(*args, **kwargs)
         # CAMEL 0.2.90 在此方法中固定构造 SingleAgentWorker。

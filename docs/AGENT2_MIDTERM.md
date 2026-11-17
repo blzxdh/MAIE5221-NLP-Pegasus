@@ -97,8 +97,12 @@ docker build -t maie5221-agent2-sandbox:latest -f agent2_day1_day2/Dockerfile .
 成功须同时满足：
 
 1. 三次对话均完成；两次群聊都有实际分配给 Searcher 的 `DONE` 子任务。
-2. 观察到真实 ResearchAgent 调用，`is_mock=false`，每次都有来源与带引用的发现，且状态为 `success`。
+2. 每个已完成的实际任务都有对应的最终 ResearchAgent 结果，`is_mock=false`，有真实来源与带引用的发现，状态为 `success` 或 `partial_success`。恢复前的失败尝试保留在报告中，最终结果按 task_id 关联。部分候选网页失败时，报告通过 `completed_with_warnings` 标记已完成任务中的告警数量。
 3. JSON 报告中的 `status` 为 `passed`。`full_teacher_midterm_verified` 始终为 `false`，因为本脚本没有执行老师完整场景。
+
+搜索未取得可读来源且查询阶段还有一次调用预算时，会根据完整任务和原始约束生成更简短的替代查询。最多执行两次检索，总模型调用仍限制为五次，摘要重试复用已取得的来源。之前的搜索错误和两次后端尝试均保留在诊断中，后端尝试窗口最多保留最近十二条。
+
+Workforce 的质量评估使用可读的结论和来源链接，由模型继续检查是否满足任务要求。原始 JSON 供下游任务获取来源正文和诊断信息。
 
 退出码：`0` 为 smoke 通过或已有日志统计完成；`1` 为执行失败；`2` 为配置/运行环境未就绪或未指定 `--live`。所有后端不可用、模型出错或无检索来源都不会被包装成成功。
 

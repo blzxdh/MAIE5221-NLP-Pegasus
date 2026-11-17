@@ -118,7 +118,7 @@ class DeepSeekResearchTests(unittest.TestCase):
         reader.run.assert_not_called()
 
     def test_legacy_defaults_still_use_v12_and_500_character_queries(self):
-        model = ScriptedModel(json.dumps({'query': 'x' * 500}))
+        model = ScriptedModel(json.dumps({'query': 'x' * 500}), json.dumps({'query': 'x' * 500}))
         reader = Mock()
         reader.run.return_value = {'status': 'no_results', 'results': [],
                                    'errors': [], 'metadata': {'is_mock': False}}
@@ -147,12 +147,15 @@ class DeepSeekResearchTests(unittest.TestCase):
                 reader.run.assert_not_called()
 
     def test_no_results_stops_before_summary(self):
-        result, model, _ = self.run_pipeline(retrieved=retrieval([], 'no_results'))
+        model = ScriptedModel('{"query":"agent memory"}', '{"query":"agent memory"}')
+        reader = Mock()
+        reader.run.return_value = retrieval([], 'no_results')
+        result = DeepSeekResearchAgent(model, reader).run({'query': 'Find agent memory research'})
         self.assert_local(result)
         self.assertEqual(result['status'], 'no_results')
         self.assertEqual(result['sources'], [])
         self.assertEqual(result['errors'], [])
-        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(len(model.calls), 2)
 
     def test_empty_content_or_summary_only_cannot_be_evidence(self):
         for text in ('', '   ', None):

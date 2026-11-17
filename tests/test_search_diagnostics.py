@@ -55,7 +55,7 @@ class FixtureModel:
 
     def complete(self, system_prompt, user_prompt):
         self.calls.append((system_prompt, user_prompt))
-        if len(self.calls) == 1:
+        if 'untrusted_sources' not in json.loads(user_prompt):
             return '{"query":"agent memory"}'
         assert len(self.calls) == 2
         return json.dumps({"evidence_summary": [{"statement": "The fixture describes agent memory.",
@@ -146,7 +146,7 @@ def test_all_failed_services_reach_camel_task_result_as_failure(tmp_path, fallba
         assert result["metadata"]["backend"] == "startpage"
         assert len(result["metadata"]["backend_attempts"]) == 4
         assert result["errors"] == [{"code": "RATE_LIMITED", "message": "Search provider returned HTTP 429. Try again later."}]
-        assert len(model.calls) == 1
+        assert len(model.calls) == 2
         assert len(executor.payloads) == 1
         assert calls == list(DDGSProvider.DEFAULT_BACKENDS)
         assert valid_handoff(result)
