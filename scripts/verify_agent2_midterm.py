@@ -13,6 +13,7 @@ import sys
 import uuid
 
 from dotenv import load_dotenv
+from agent2.research import MAX_MODEL_CALLS
 
 
 QUERY = 'Explain retrieval-augmented generation using two readable sources and cite them.'
@@ -92,7 +93,7 @@ class ObservedResearch:
             'sources': len(result.get('sources', [])),
             'findings': len(result.get('evidence_summary', [])),
             'model_calls': meta.get('model_calls') if type(meta.get('model_calls')) is int
-                           and 0 <= meta['model_calls'] <= 2 else None,
+                           and 0 <= meta['model_calls'] <= MAX_MODEL_CALLS else None,
             'errors': [c for c in codes if isinstance(c, str) and re.fullmatch(r'[A-Z_]{1,80}', c)],
         })
         return result
