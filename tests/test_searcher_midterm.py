@@ -8,6 +8,7 @@ from camel.tasks import Task
 from camel.tasks.task import TaskState
 
 from agent2.research import ResearchAgent
+from agent2.research_model import ModelError
 from mas.agents.searcher import build_searcher
 from mas.core import AgentRuntime
 from mas.llm import create_model
@@ -138,10 +139,11 @@ def test_metrics_do_not_count_planning_messages_as_task_completion():
     assert chat_metrics(entries)['task_total'] == 2
 
 
-def test_observer_retains_counts_not_source_or_error_secrets():
+@pytest.mark.parametrize('model_calls', [2, 4, 5])
+def test_observer_retains_counts_not_source_or_error_secrets(model_calls):
     value = {'status': 'success', 'sources': [{'url': 'https://example.org/?token=secret'}],
              'evidence_summary': [{'statement': 'secret'}],
-             'metadata': {'is_mock': False, 'model_calls': 2, 'backend': 'yahoo',
+             'metadata': {'is_mock': False, 'model_calls': model_calls, 'backend': 'yahoo',
                           'configured_backend': 'auto', 'backend_attempts': [
                               {'backend': 'duckduckgo', 'status': 'error', 'code': 'HTTP_ERROR',
                                'message': 'secret', 'duration_s': 0.2}]},
@@ -152,6 +154,70 @@ def test_observer_retains_counts_not_source_or_error_secrets():
     assert observed.attempts[0]['errors'] == ['HTTP_ERROR']
     assert observed.attempts[0]['backend'] == 'yahoo'
     assert observed.attempts[0]['backend_attempts'][0]['duration_s'] == 0.2
+    assert observed.attempts[0]['model_calls'] == model_calls
+
+
+def test_long_group_tasks_recover_timeout_and_bad_citations_without_research_restart(tmp_path):
+    agent, _, retriever = make_searcher(tmp_path)
+
+    class RecoveringModel(FixtureModel):
+        def __init__(self):
+            super().__init__()
+            self.summary_calls = 0
+
+        def complete(self, system, user):
+            body = json.loads(user)
+            if 'untrusted_sources' in body:
+                self.summary_calls += 1
+                if self.summary_calls == 1:
+                    raise ModelError('MODEL_TIMEOUT', 'The research model timed out.')
+                if self.summary_calls == 2:
+                    return json.dumps({'evidence_summary': [
+                        {'statement': 'An invalid fixture citation.', 'citations': ['S99']}]})
+            return super().complete(system, user)
+
+    model = RecoveringModel()
+    retrieval_calls = []
+    original_retrieve = retriever.run
+
+    def counted_retrieve(task):
+        retrieval_calls.append(task)
+        return original_retrieve(task)
+
+    retriever.run = counted_retrieve
+    engine = ResearchAgent(model=model, retriever=retriever)
+    observed = ObservedResearch(engine)
+    agent._research_agent = observed
+    workforce = build_workforce({'searcher': agent}, model=create_model('stub'))
+    node = workforce._children[0]
+    tasks = [
+        ('Find evidence on retrieval. ' * 40)[:470] + ' Compare against a no-retrieval baseline.',
+        ('Investigate limitations. ' * 50)[:860] + ' Preserve the previous comparison and cite evidence.',
+    ]
+    dispatched = []
+
+    def dispatch(wf, prompt, task_id):
+        root = Task(content=prompt, id=task_id)
+        child = Task(content=tasks[len(dispatched)], id=task_id + '.research', parent=root)
+        dispatched.append(prompt)
+        child.assigned_worker_id = node.node_id
+        child.state = asyncio.run(node._process_task(child, []))
+        root.subtasks = [child]
+        root.state, root.result = child.state, child.result
+        return root
+
+    router = ChatRouter({'searcher': agent}, workforce, run_task=dispatch, log_dir=tmp_path / 'chat')
+    first = router.handle('Task one: compare retrieval against no retrieval.')[0]
+    second = router.handle('Task two: add limitations to that comparison.')[0]
+    assert first.success is second.success is True
+    assert all(row['state'] == 'DONE' for reply in (first, second) for row in reply.subtasks)
+    assert [attempt['model_calls'] for attempt in observed.attempts] == [4, 2]
+    assert len(retrieval_calls) == 2  # Repair reuses fetched sources, not a new search.
+    assert 'Task one: compare retrieval against no retrieval.' in dispatched[1]
+    assert any(tasks[0] in body['context'] for body in model.inputs if 'untrusted_sources' in body)
+    assert any(tasks[1] in body['context'] for body in model.inputs if 'untrusted_sources' in body)
+    assert all('S99' not in reply.content for reply in (first, second))
+    assert chat_metrics(router.history)['task_completion_rate'] == 1.0
 
 
 def test_preflight_missing_configuration_never_runs_model(tmp_path, monkeypatch, capsys):
