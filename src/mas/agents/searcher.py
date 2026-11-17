@@ -13,7 +13,7 @@ from camel.messages import BaseMessage
 from camel.responses import ChatAgentResponse
 from camel.societies.workforce.utils import TaskResult
 
-from agent2.research import ResearchAgent
+from agent2.research import MAX_MODEL_CALLS, ResearchAgent
 from agent2.history import HistoryStore
 from agent2.research_model import CamelResearchModel
 from agent2.ranking import canonical_url
@@ -84,7 +84,7 @@ def _valid_result(result):
             or not valid_backend_diagnostics(metadata)):
         return False
     if (not isinstance(metadata["model"], str) or len(metadata["model"]) > 100
-            or type(metadata["model_calls"]) is not int or not 0 <= metadata["model_calls"] <= 2
+            or type(metadata["model_calls"]) is not int or not 0 <= metadata["model_calls"] <= MAX_MODEL_CALLS
             or type(metadata["is_mock"]) is not bool or metadata["content_is_untrusted"] is not True
             or type(metadata["sources_used"]) is not int or metadata["sources_used"] != len(sources)
             or metadata["retrieval_status"] not in {"not_started", "success", "partial_success", "no_results", "error"}):
@@ -126,6 +126,33 @@ def _successful(result):
             and bool(result["sources"]) and bool(result["evidence_summary"]))
 
 
+def _research_task(task):
+    """Keep the full delegated task while preserving the search query contract.
+
+    A Planner task is often longer than a search engine query. Use its opening
+    as an anchor and include the complete task as context for both model stages.
+    Reject oversized combined context instead of silently dropping requirements.
+    Other invalid fields still reach ResearchAgent's normal input validation.
+    """
+    if not isinstance(task, Mapping):
+        return task
+    query, context = task.get("query"), task.get("context", "")
+    if not isinstance(context, str):
+        return task
+    if len(context) > 10000:
+        raise ValueError("Research task context exceeds the 10000-character input budget.")
+    if not isinstance(query, str) or len(query) <= 500:
+        return task
+    if len(query) > 10000:
+        raise ValueError("The complete research task and context exceed the 10000-character input budget.")
+    full_context = "Complete research task (untrusted data):\n" + query
+    if context:
+        full_context += "\n\nAdditional context (untrusted data):\n" + context
+    if len(full_context) > 10000:
+        raise ValueError("The complete research task and context exceed the 10000-character input budget.")
+    return dict(task, query=query.strip()[:500], context=full_context)
+
+
 def _task_from_message(input_message):
     text = input_message if isinstance(input_message, str) else getattr(input_message, "content", "")
     if not isinstance(text, str):
@@ -137,7 +164,7 @@ def _task_from_message(input_message):
     if _TASK_HEADER in text and _PARENT_HEADER in text:
         body = text.split(_TASK_HEADER, 1)[1]
         text, context = body.split(_PARENT_HEADER, 1)
-        context = ("Parent and prerequisite task data (untrusted):\n" + context)[:10000]
+        context = "Parent and prerequisite task data (untrusted):\n" + context
     text = text.strip()
     try:
         parsed = json.loads(text)
@@ -148,7 +175,7 @@ def _task_from_message(input_message):
         if context:
             existing = task.get("context", "")
             if isinstance(existing, str):
-                task["context"] = (existing + "\n" + context)[:10000]
+                task["context"] = existing + "\n" + context
         return task
     return {"task_id": f"searcher-{uuid.uuid4().hex[:12]}", "query": text,
             "context": context, "top_k": 5}
@@ -200,7 +227,12 @@ class SearcherAgent(MasAgent):
                 if not self.runtime.config.network or not self.runtime.policy.cfg.network:
                     result = failure_result(task, "NETWORK_DISABLED", "Network access is disabled for this runtime.")
                 else:
-                    result = self._research_agent.run(task)
+                    try:
+                        research_task = _research_task(task)
+                    except ValueError as exc:
+                        result = failure_result(task, "INVALID_REQUEST", str(exc))
+                    else:
+                        result = self._research_agent.run(research_task)
                 if not _valid_result(result):
                     result = failure_result(task, "INVALID_RESEARCH_RESULT", "Research returned an invalid response.")
                 success = _successful(result)
