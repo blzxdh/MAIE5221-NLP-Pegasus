@@ -29,6 +29,7 @@ _REFINABLE_SEARCH_ERRORS = frozenset({
 QUERY_SYSTEM = (
     'Create one concise web-search query for the supplied research question. '
     'Use a few core topic keywords rather than a full instruction sentence. '
+    'Include a widely used acronym or alternate name when it helps identify the topic. '
     'Leave output requirements such as readable sources, citations and report format '
     'out of the search keywords; keep substantive dates, entities and other constraints. '
     'Keep its language and important constraints. Return only JSON: {"query":"..."}. '
@@ -173,8 +174,10 @@ class ResearchAgent:
         previous = response['generated_query']
         query = self._complete_stage(
             self.query_system + '\nThe previous search produced no readable evidence. '
-            'Create a different, shorter query focused on the core topic. '
-            'Keep the substantive constraints in the original question and context.',
+            'Change the wording substantially. Prefer a recognized acronym or alternate '
+            'name with one disambiguating topic word; avoid repeating the full expanded '
+            'phrase. Keep essential entity and date constraints. The complete research '
+            'requirements remain in the original question and context.',
             json.dumps({'question': request.query, 'context': request.context,
                         'previous_query': previous}, ensure_ascii=False),
             self._generated_query, response, attempts=1,
