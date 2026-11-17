@@ -154,5 +154,16 @@ class CamelResearchModel:
             raise ModelError("MODEL_TIMEOUT", "The research model timed out.") from None
         except ImportError:
             raise ModelError("MODEL_CONFIG_ERROR", "Install CAMEL to use the research model.") from None
-        except Exception:
+        except Exception as exc:
+            # SDK timeouts inherit APIConnectionError, not Python TimeoutError.
+            # Keep authentication, HTTP and unexpected errors non-retryable.
+            try:
+                from openai import APIConnectionError, APITimeoutError
+            except ImportError:
+                pass
+            else:
+                if isinstance(exc, APITimeoutError):
+                    raise ModelError("MODEL_TIMEOUT", "The research model timed out.") from None
+                if isinstance(exc, APIConnectionError):
+                    raise ModelError("MODEL_CONNECTION_ERROR", "The research model connection failed.") from None
             raise ModelError("MODEL_ERROR", "The research model call failed.") from None
