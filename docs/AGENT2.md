@@ -66,7 +66,9 @@ python scripts/evaluate_searcher_memory.py
 python -m pytest -q -rs
 ```
 
-2026-11-15 本轮全仓离线回归：**614 passed、6 skipped，286 个 subtests 通过**，耗时 **31.26 秒**；以主分支 `64af389` 为基线，基线结果为 550 passed、6 skipped、287 个 subtests 通过。两次全量运行均设置 `PYTHONPATH=src:agent2_day1_day2`。6 个跳过项为真实 Docker opt-in 测试，未计作通过。修复覆盖搜索降级、模型客户端生命周期、脱敏错误诊断、历史锁并发和 HKGAI 配置，详见 [本轮验收说明](AGENT2_MIDTERM.md)。
+2026-11-17 根据群聊反馈补充长任务适配与有限模型恢复：完整任务保留到两个模型阶段，生成的搜索查询仍限制在 500 字符；查询最多尝试 2 次、摘要最多 3 次，实际调用次数全部计入报告，摘要恢复不重复检索。全仓离线回归：**671 passed、6 skipped，286 个 subtests 通过**，耗时 **51.91 秒**。
+
+前一轮（2026-11-15）回归为 614 passed、6 skipped、286 subtests passed，以主分支 `64af389` 为基线。两轮均设置 `PYTHONPATH=src:agent2_day1_day2`；6 个跳过项是未启用的真实 Docker 测试，未计作通过。完整改动、命令及真实模型/Docker 验收边界见 [验收说明](AGENT2_MIDTERM.md)。
 
 历史 Day 7–8 全仓回归：**341 passed、6 skipped，197 个 subtests 通过**，耗时 19.43 秒。6 个跳过项均为未开启的真实 Docker 测试，不计为容器验收成功。离线记忆实验的 `demonstration_passed=true`，仅证明模拟条件下历史读取与顺序变化按预期工作。
 
