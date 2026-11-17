@@ -37,7 +37,7 @@ class DDGSHTTPTests(unittest.TestCase):
             with self.subTest(status=status):
                 client = transport(http_response(status))
                 with patch("ddgs.base.HttpClient", return_value=client):
-                    result = web_search("agent memory", provider=DDGSProvider(), max_retries=2)
+                    result = web_search("agent memory", provider=DDGSProvider("duckduckgo"), max_retries=2)
                 self.assertEqual(result["status"], "error")
                 self.assertEqual(result["results"], [])
                 self.assertEqual(result["errors"][0]["code"], code)
@@ -51,7 +51,7 @@ class DDGSHTTPTests(unittest.TestCase):
         client = transport(http_response(429))
         with patch("ddgs.base.HttpClient", return_value=client):
             with self.assertRaises(ProviderError) as caught:
-                DDGSProvider().search("agent memory", 3, 10)
+                DDGSProvider("duckduckgo").search("agent memory", 3, 10)
         self.assertEqual(caught.exception.code, "RATE_LIMITED")
         self.assertFalse(caught.exception.retryable)
 
@@ -61,7 +61,7 @@ class DDGSHTTPTests(unittest.TestCase):
         pending = lambda futures, **kwargs: (set(), set(futures))
         with patch("ddgs.base.HttpClient", return_value=client), \
                 patch("ddgs.ddgs.wait", side_effect=pending):
-            result = web_search("agent memory", provider=DDGSProvider(), timeout=0.01, max_retries=2)
+            result = web_search("agent memory", provider=DDGSProvider("duckduckgo"), timeout=0.01, max_retries=2)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["errors"][0]["code"], "RATE_LIMITED")
         self.assertEqual(result["metadata"]["attempts"], 1)
@@ -70,7 +70,7 @@ class DDGSHTTPTests(unittest.TestCase):
     def test_200_empty_page_can_still_be_no_results(self):
         client = transport(http_response(200, EMPTY_HTML))
         with patch("ddgs.base.HttpClient", return_value=client):
-            result = web_search("agent memory", provider=DDGSProvider())
+            result = web_search("agent memory", provider=DDGSProvider("duckduckgo"))
         self.assertEqual(result["status"], "no_results")
         self.assertEqual(result["errors"], [])
         self.assertEqual(client.request.call_count, 1)
@@ -78,13 +78,13 @@ class DDGSHTTPTests(unittest.TestCase):
     def test_200_results_still_pass_through_real_ddgs_parser(self):
         client = transport(http_response(200, RESULT_HTML))
         with patch("ddgs.base.HttpClient", return_value=client):
-            result = web_search("agent memory", provider=DDGSProvider())
+            result = web_search("agent memory", provider=DDGSProvider("duckduckgo"))
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["results"][0]["url"], "https://example.org/agent-memory")
         self.assertEqual(result["metadata"]["backend"], "duckduckgo")
 
     def test_disabled_or_multiple_backends_do_not_fall_back_to_auto(self):
-        for backend in ("bing", "auto", "duckduckgo,brave", "missing", "", None):
+        for backend in ("bing", "duckduckgo,brave", "missing", "", None):
             with self.subTest(backend=backend), patch("ddgs.DDGS") as factory:
                 with self.assertRaises(ProviderError) as caught:
                     DDGSProvider(backend).search("agent memory", 3, 10)
@@ -104,7 +104,7 @@ class DDGSHTTPTests(unittest.TestCase):
         client = transport(http_response(200, EMPTY_HTML))
         with patch.dict("os.environ", {"DDGS_PROXY": "http://example.invalid:8080"}), \
                 patch("ddgs.base.HttpClient", return_value=client) as factory:
-            DDGSProvider().search("agent memory", 3, 2.5)
+            DDGSProvider("duckduckgo").search("agent memory", 3, 2.5)
         factory.assert_called_once_with(proxy="http://example.invalid:8080", timeout=2.5, verify=True)
 
     def test_concurrent_calls_on_one_provider_keep_http_outcomes_separate(self):
@@ -117,7 +117,7 @@ class DDGSHTTPTests(unittest.TestCase):
                 return http_response(429) if query == "limited" else http_response(200, RESULT_HTML)
             return SimpleNamespace(client=Mock(), request=Mock(side_effect=request))
 
-        provider = DDGSProvider()
+        provider = DDGSProvider("duckduckgo")
         with patch("ddgs.base.HttpClient", side_effect=make_client) as factory:
             with ThreadPoolExecutor(max_workers=2) as executor:
                 good, limited = list(executor.map(

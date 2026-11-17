@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import runs_dir
+from ..core.task_context import TaskIdentity, worker_task
 
 _MENTION = re.compile(r"@(\w+)")
 HUMAN = "human"
@@ -223,6 +224,7 @@ class ChatRouter:
         agent = self.agents[agent_id]
         previous = (getattr(agent, "current_task_id", None), getattr(agent, "current_parent_id", None))
         start = time.time()
+        identity_token = worker_task.set(TaskIdentity(task_id, None))
         try:
             if hasattr(agent, "current_task_id"):
                 agent.current_task_id, agent.current_parent_id = task_id, None
@@ -230,6 +232,7 @@ class ChatRouter:
         except Exception as error:  # 单条消息失败不影响后续对话
             content, success = f"{type(error).__name__}: {error}", False
         finally:
+            worker_task.reset(identity_token)
             if hasattr(agent, "current_task_id"):
                 agent.current_task_id, agent.current_parent_id = previous
         reply = ChatReply(agent_id, channel, content, success, task_id, round(time.time() - start, 3))

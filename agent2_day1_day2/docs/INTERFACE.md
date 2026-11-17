@@ -137,14 +137,16 @@ result = research(task)
 | 字段 | 含义 |
 |---|---|
 | `model` | 模型适配器名称 |
-| `model_calls` | 调用 `complete` 的次数，最多 2 次，失败尝试也计数 |
+| `model_calls` | 调用 `complete` 的次数，正常 2 次、最多 5 次，失败尝试也计数 |
 | `is_mock` | 模型是否明确标记为离线示例/测试模型 |
 | `requested_top_k` | 请求的来源数；输入无效时可能为 `null` |
 | `sources_used` | 已接收的可用来源数量，不表示每个来源都被最终结论引用 |
 | `retrieval_status` | 检索阶段状态，未进入检索时为 `not_started` |
 | `content_is_untrusted` | 固定为 `true` |
 
-一次研究最多执行两次模型 completion：第一次生成查询，第二次综合证据。没有可用页面时不调用总结模型。默认 `CamelResearchModel` 使用独立会话、无工具、30 秒 completion 超时；可设置为 `(0,60]` 秒。自建默认 backend 的底层重试关闭，外部注入 backend 的连接配置由调用者负责。模型响应最多接受 16000 字符。页面抓取仍有自己的网络操作超时，因此这不构成完整研究任务的严格截止时间。
+正常研究执行两次模型 completion：第一次生成查询，第二次综合证据。查询阶段最多尝试两次，摘要阶段最多三次，总计最多五次；这允许摘要从“超时 → 格式或引用无效 → 修复成功”中恢复。修复提示只加入固定错误类别，不重放模型的无效输出或底层异常；摘要重试复用已抓取的来源，不重复检索。每次修复后仍严格检查字段、长度和引用，持续失败则返回错误；配置或输入错误不反复尝试。已恢复的模型错误不留在最终 `errors` 中，失败尝试仍计入 `model_calls`，检索等未恢复错误继续保留。
+
+没有可用页面时不调用总结模型。默认 `CamelResearchModel` 使用独立会话、无工具、30 秒 completion 超时；可设置为 `(0,60]` 秒，SDK 超时统一标记为 `MODEL_TIMEOUT`。每次真实调用创建并关闭独立客户端，底层 SDK 重试关闭。模型响应最多接受 16000 字符。仅兼容一个完整的 JSON 代码围栏（大小写、CRLF 或 LF），不接受 JSON 前后的解释文字。页面抓取、最多五次 completion 和连接清理各有自己的预算，因此这不构成完整研究任务的严格截止时间。
 
 成功状态的含义：`success` 表示生成了带合法引用的摘要且无处理错误；`partial_success` 表示有合法摘要但有检索或历史存储等处理错误；`no_results` 表示搜索无结果且没有其他错误；`error` 表示输入、模型、检索或总结失败。总结失败时可能仍保留已取得的 `sources`，但不能将其当作成功摘要。
 
@@ -155,6 +157,8 @@ result = research(task)
 `dispatch_search_task(task, searcher)` 或 `searcher.run(task)` 接受上述研究字段及可选 `type`。允许 `web_search`、`search`、`research`、`find`，默认是 `web_search`；这四种类型都委派给完整 v1.2 研究流程，不是 v1.0 的低层关键词工具。其他类型返回 `UNSUPPORTED_TASK`，不调用模型或网络。
 
 `SearcherAgent.execute_task(task)` 接受不含 `type` 的研究请求。runtime 配置或 policy 任一禁止联网时返回 `NETWORK_DISABLED`。每次执行记录一个 episode，以实际结果和引用判断成功/失败；不因模型写出流畅文字就记为成功。
+
+团队入口允许较长的自然语言研究任务：超过 500 字符时，把开头作为有界查询锚点，并将完整原任务连同已有上下文、父任务信息放入 `context`。生成查询和综合证据两轮都能看到完整要求，不能仅截掉任务尾部。合并后的 context 超过 10000 字符时明确返回 `INVALID_REQUEST`，不调用模型。此适配不放宽低层搜索词或直接 `ResearchAgent.run()` 的 500 字符合同；实际 `generated_query` 仍须满足 500 字符限制。响应 `query` 为适配后的锚点，原任务由群聊记录保留。
 
 `step` / `astep` 返回 CAMEL `ChatAgentResponse`；消息中的 `TaskResult.content` 是 v1.2 JSON，`failed` 由实际证据状态产生。`msg.parsed` 与 JSON 文本中的失败标记保持一致。`clone` 重建工具并保留同一 searcher runtime，其他 Agent 的 runtime/记忆不共用。
 

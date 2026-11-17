@@ -4,12 +4,22 @@ from collections.abc import Mapping
 import json
 import inspect
 import math
+import re
 from time import perf_counter
 
 from .models import SearchRequest
+from .diagnostics import public_backend_diagnostics, safe_error_message
 from .ranking import canonical_url
 from .research_model import CamelResearchModel, ModelError
 from .retrieval import RetrievalAgent
+
+
+MAX_QUERY_ATTEMPTS = 2
+MAX_SUMMARY_ATTEMPTS = 3
+MAX_MODEL_CALLS = MAX_QUERY_ATTEMPTS + MAX_SUMMARY_ATTEMPTS
+_RETRYABLE_MODEL_ERRORS = frozenset({
+    'MODEL_TIMEOUT', 'MODEL_CONNECTION_ERROR', 'MODEL_RESPONSE_ERROR',
+})
 
 
 QUERY_SYSTEM = (
@@ -35,10 +45,13 @@ SUMMARY_SYSTEM = (
 def _json_object(text):
     if not isinstance(text, str) or not text.strip() or len(text) > 16000:
         raise ValueError('Invalid model output size')
-    # A single JSON fence is tolerated; prose surrounding JSON is rejected.
+    # A complete, single JSON fence may use CRLF or an uppercase language tag.
+    # Prose around the object and multiple fenced responses remain invalid.
     value = text.strip()
-    if value.startswith('```json\n') and value.endswith('\n```'):
-        value = value[8:-4].strip()
+    fenced = re.fullmatch(r'```(?:json)?[ \t]*\r?\n(.*?)\r?\n```', value,
+                          flags=re.IGNORECASE | re.DOTALL)
+    if fenced:
+        value = fenced.group(1).strip()
     result = json.loads(value)
     if not isinstance(result, dict):
         raise ValueError('Model output must be an object')
@@ -46,10 +59,12 @@ def _json_object(text):
 
 
 class ResearchAgent:
-    """Two model calls at most; no executable output or hidden fallback data.
+    """At most five model calls; no executable output or hidden fallback data.
 
     Sources are bounded to five pages and 4000 characters each. Validating source
     IDs prevents invented references; it does not prove a statement is true.
+    Query generation gets at most two attempts, summarization at most three.
+    Recoverable failures repeat only their model stage, never page retrieval.
     Injected model/retriever implementations should follow the same contracts.
     """
 
@@ -88,22 +103,15 @@ class ResearchAgent:
             return self._finish(response, started, observations)
         response['metadata']['requested_top_k'] = request.top_k
         try:
-            response['metadata']['model_calls'] += 1
-            planned = _json_object(self.model.complete(self.query_system, json.dumps(
-                {'question': request.query, 'context': request.context}, ensure_ascii=False)))
-            query = planned.get('query')
-            if (set(planned) != {'query'} or not isinstance(query, str)
-                    or not query.strip() or len(query) > self.query_max_chars):
-                raise ValueError('Invalid generated query')
-            response['generated_query'] = query.strip()
+            response['generated_query'] = self._complete_stage(
+                self.query_system,
+                json.dumps({'question': request.query, 'context': request.context}, ensure_ascii=False),
+                self._generated_query, response, attempts=MAX_QUERY_ATTEMPTS,
+                invalid_code='INVALID_QUERY_OUTPUT',
+                invalid_message='The model did not return a valid search query.',
+                failure_message='Query generation failed.')
         except ModelError as exc:
             response['errors'].append({'code': exc.code, 'message': exc.message})
-            return self._finish(response, started, observations)
-        except (ValueError, TypeError):
-            response['errors'].append({'code': 'INVALID_QUERY_OUTPUT', 'message': 'The model did not return a valid search query.'})
-            return self._finish(response, started, observations)
-        except Exception:
-            response['errors'].append({'code': 'MODEL_ERROR', 'message': 'Query generation failed.'})
             return self._finish(response, started, observations)
         try:
             retrieval_task = {'task_id': request.task_id, 'query': response['generated_query'],
@@ -126,21 +134,61 @@ class ResearchAgent:
             response['status'] = 'no_results' if response['metadata']['retrieval_status'] == 'no_results' and not response['errors'] else 'error'
             return self._finish(response, started, observations)
         try:
-            response['metadata']['model_calls'] += 1
-            summarized = _json_object(self.model.complete(SUMMARY_SYSTEM, json.dumps({
+            response['evidence_summary'] = self._complete_stage(SUMMARY_SYSTEM, json.dumps({
                 'question': request.query, 'context': request.context,
                 'untrusted_sources': [{key: source[key] for key in ('source_id', 'title', 'text')}
-                                      for source in response['sources']]}, ensure_ascii=False)))
-            response['evidence_summary'] = self._findings(summarized, response['sources'])
+                                      for source in response['sources']]}, ensure_ascii=False),
+                lambda value: self._findings(value, response['sources']), response,
+                attempts=MAX_SUMMARY_ATTEMPTS, invalid_code='INVALID_SUMMARY_OUTPUT',
+                invalid_message='The model returned invalid findings or citations.',
+                failure_message='Evidence summarization failed.')
         except ModelError as exc:
             response['errors'].append({'code': exc.code, 'message': exc.message})
-        except (ValueError, TypeError):
-            response['errors'].append({'code': 'INVALID_SUMMARY_OUTPUT', 'message': 'The model returned invalid findings or citations.'})
-        except Exception:
-            response['errors'].append({'code': 'MODEL_ERROR', 'message': 'Evidence summarization failed.'})
         if response['evidence_summary']:
             response['status'] = 'partial_success' if response['errors'] else 'success'
         return self._finish(response, started, observations)
+
+    def _generated_query(self, planned):
+        query = planned.get('query')
+        if (set(planned) != {'query'} or not isinstance(query, str)
+                or not query.strip() or len(query) > self.query_max_chars):
+            raise ValueError('Invalid generated query')
+        return query.strip()
+
+    def _complete_stage(self, system, user, validate, response, *, attempts,
+                        invalid_code, invalid_message, failure_message):
+        """Retry transient failures or invalid JSON under explicit call limits.
+
+        Retry prompts contain only a fixed failure category. Raw model output
+        and exception text are never replayed: they may be untrusted, contain
+        credentials, or exceed the input budget. The original bounded question
+        and sources remain unchanged. Successful recovery clears no retrieval
+        errors, and the actual number of attempts remains in model_calls.
+        """
+        previous_code = None
+        for attempt in range(attempts):
+            prompt = system
+            if previous_code is not None:
+                prompt += ('\nThe previous attempt failed with ' + previous_code + '. '
+                           'Try this stage again. Follow exactly the JSON structure, '
+                           'length limits and source-ID rules above; return no commentary.')
+            response['metadata']['model_calls'] += 1
+            try:
+                output = self.model.complete(prompt, user)
+            except ModelError as exc:
+                if exc.code not in _RETRYABLE_MODEL_ERRORS or attempt == attempts - 1:
+                    raise
+                previous_code = exc.code
+                continue
+            except Exception:
+                raise ModelError('MODEL_ERROR', failure_message) from None
+            try:
+                return validate(_json_object(output))
+            except (ValueError, TypeError):
+                if attempt == attempts - 1:
+                    raise ModelError(invalid_code, invalid_message) from None
+                previous_code = invalid_code
+        raise ModelError('MODEL_ERROR', failure_message)
 
     @staticmethod
     def _accept_retrieval(retrieved, response, limit):
@@ -154,6 +202,7 @@ class ResearchAgent:
             response['errors'].append({'code': 'MOCK_EVIDENCE_REJECTED', 'message': 'Research requires non-mock fetched pages.'})
             return
         response['metadata']['retrieval_status'] = status
+        response['metadata'].update(public_backend_diagnostics(metadata))
         rows, errors = retrieved.get('results'), retrieved.get('errors')
         if not isinstance(rows, list) or not isinstance(errors, list) or len(rows) > 20:
             raise ValueError('Invalid retrieval fields')
@@ -161,7 +210,8 @@ class ResearchAgent:
             code = error.get('code') if isinstance(error, Mapping) else None
             if not isinstance(code, str) or not code.isidentifier() or len(code) > 80:
                 code = 'RETRIEVAL_ERROR'
-            response['errors'].append({'code': code, 'message': 'A search candidate could not be retrieved.'})
+            message = error.get('message') if isinstance(error, Mapping) else None
+            response['errors'].append({'code': code, 'message': safe_error_message(message)})
         if status in {'error', 'no_results'}:
             if status == 'error' and not response['errors']:
                 response['errors'].append({'code': 'RETRIEVAL_ERROR', 'message': 'The retrieval stage failed.'})

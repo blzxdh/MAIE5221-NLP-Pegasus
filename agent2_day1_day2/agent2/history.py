@@ -149,7 +149,14 @@ class HistoryStore:
     @contextmanager
     def _locked(self):
         with self._thread_lock, self._directory() as directory:
-            descriptor = self._open('.agent2_history.lock', os.O_CREAT | os.O_RDWR, directory)
+            # macOS openat(O_CREAT) can report ENOENT when processes race to
+            # create the same file. Split creation from opening an existing
+            # lock, retaining the anchored path and all _open safety checks.
+            # Never unlink the lock: every writer must lock the same inode.
+            try:
+                descriptor = self._open('.agent2_history.lock', os.O_CREAT | os.O_EXCL | os.O_RDWR, directory)
+            except FileExistsError:
+                descriptor = self._open('.agent2_history.lock', os.O_RDWR, directory)
             acquired = False
             try:
                 deadline = time.monotonic() + 5

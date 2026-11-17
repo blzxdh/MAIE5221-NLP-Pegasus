@@ -1,6 +1,7 @@
 """Small model boundary for the two-step research workflow."""
 
 import asyncio
+import copy
 import math
 import os
 from typing import Protocol
@@ -27,9 +28,10 @@ class CamelResearchModel:
     and must otherwise obey the project's provider policy. Each completion
     uses a new ChatAgent, so one task cannot read another task's chat history.
     The async model request is cancelled when the completion timeout expires.
-    Factory-created clients belong to one completion and close before its event
-    loop ends. Explicitly injected backends remain caller-owned; their clients
-    must support the caller's loop lifecycle (StubModel is safe offline).
+    Each live completion owns a fresh provider backend and closes its clients
+    before its event loop ends. For an injected standard live backend, copy the
+    provider configuration, never its pooled SDK clients. The original backend
+    remains caller-owned. StubModel can be borrowed unchanged for offline tests.
     """
 
     name = "camel"
@@ -48,7 +50,7 @@ class CamelResearchModel:
                 return self.backend
             try:
                 from camel.models import DeepSeekModel, OpenAICompatibleModel
-                allowed = isinstance(self.backend, DeepSeekModel)
+                allowed = type(self.backend) is DeepSeekModel
                 if type(self.backend) is OpenAICompatibleModel:
                     allowed = bool(os.getenv('HKGAI_BASE_URL') and os.getenv('HKGAI_MODEL'))
                     allowed = allowed and getattr(self.backend, '_url', None) == os.getenv('HKGAI_BASE_URL')
@@ -57,7 +59,20 @@ class CamelResearchModel:
                 raise ModelError('MODEL_CONFIG_ERROR', 'Install CAMEL to use the research model.') from None
             if not allowed:
                 raise ModelError('MODEL_CONFIG_ERROR', 'The supplied research backend must use DeepSeek or configured HKGAI.')
-            return self.backend
+            try:
+                # A caller may share this backend with Workforce on a different
+                # loop. Reusing its async client fails on the next query/retry.
+                # Copy only the supported provider constructor configuration;
+                # custom subclass behaviour and SDK transports are not copied.
+                return type(self.backend)(
+                    model_type=self.backend.model_type,
+                    model_config_dict=copy.deepcopy(self.backend.model_config_dict),
+                    api_key=self.backend._api_key, url=self.backend._url,
+                    token_counter=self.backend._token_counter,
+                    timeout=self.timeout, max_retries=0,
+                )
+            except Exception:
+                raise ModelError('MODEL_CONFIG_ERROR', 'The supplied research backend could not be copied safely.') from None
         provider = os.getenv("MAS_LLM_PROVIDER", "deepseek").lower()
         if provider not in {"deepseek", "hkgai"}:
             raise ModelError("MODEL_CONFIG_ERROR", "Research requires DeepSeek or HKGAI.")
@@ -107,7 +122,7 @@ class CamelResearchModel:
             from camel.agents import ChatAgent
 
             async def request():
-                owned = self.backend is None
+                owned = self.backend is None or not self.is_mock
                 backend = self._backend()
                 failed = True
                 try:
@@ -139,5 +154,16 @@ class CamelResearchModel:
             raise ModelError("MODEL_TIMEOUT", "The research model timed out.") from None
         except ImportError:
             raise ModelError("MODEL_CONFIG_ERROR", "Install CAMEL to use the research model.") from None
-        except Exception:
+        except Exception as exc:
+            # SDK timeouts inherit APIConnectionError, not Python TimeoutError.
+            # Keep authentication, HTTP and unexpected errors non-retryable.
+            try:
+                from openai import APIConnectionError, APITimeoutError
+            except ImportError:
+                pass
+            else:
+                if isinstance(exc, APITimeoutError):
+                    raise ModelError("MODEL_TIMEOUT", "The research model timed out.") from None
+                if isinstance(exc, APIConnectionError):
+                    raise ModelError("MODEL_CONNECTION_ERROR", "The research model connection failed.") from None
             raise ModelError("MODEL_ERROR", "The research model call failed.") from None

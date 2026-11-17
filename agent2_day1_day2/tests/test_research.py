@@ -58,8 +58,9 @@ def findings(citations=None, statement='The paper studies agent memory.'):
 
 class ResearchTests(unittest.TestCase):
     def run_pipeline(self, response=None, summary=None, query_output=None, task=None):
+        summary_output = summary if summary is not None else findings()
         model = ScriptedModel(query_output if query_output is not None else '{"query":"agent memory papers"}',
-                              summary if summary is not None else findings())
+                              summary_output, summary_output, summary_output)
         reader = Mock()
         reader.run.return_value = response if response is not None else retrieval()
         result = ResearchAgent(model, reader).run(task or {'query': 'Find agent memory research', 'top_k': 2})
@@ -99,7 +100,7 @@ class ResearchTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'error')
                 self.assertEqual(result['errors'][0]['code'], 'INVALID_QUERY_OUTPUT')
                 reader.run.assert_not_called()
-                self.assertEqual(len(model.calls), 1)
+                self.assertEqual(len(model.calls), 2)
 
     def test_single_json_fence_is_accepted_but_surrounding_prose_is_not(self):
         result, _, _ = self.run_pipeline(query_output='```json\n{"query":"agent memory"}\n```')

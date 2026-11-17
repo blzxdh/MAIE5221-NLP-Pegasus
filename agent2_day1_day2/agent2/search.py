@@ -7,7 +7,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .models import SearchRequest
-from .providers import DDGSProvider, ProviderError, SearchProvider
+from .diagnostics import public_backend_diagnostics, safe_error_message
+from .providers import DDGSProvider, ProviderError, SearchProvider, SearchResults
 
 
 def _normalize(row: Any) -> dict[str, str]:
@@ -97,7 +98,8 @@ class WebSearchAgent:
             else:
                 response["status"] = "error" if response["errors"] else "no_results"
         except ProviderError as exc:
-            response["errors"].append({"code": exc.code, "message": exc.message})
+            code = exc.code if isinstance(exc.code, str) and exc.code.isidentifier() and len(exc.code) <= 80 else "PROVIDER_ERROR"
+            response["errors"].append({"code": code, "message": safe_error_message(exc.message)})
         except Exception:
             # Keep provider details, URLs with secrets, and tracebacks out of agent messages.
             response["errors"].append({"code": "PROVIDER_ERROR", "message": "Search provider failed unexpectedly."})
@@ -108,12 +110,25 @@ class WebSearchAgent:
         for attempt in range(self.max_retries + 1):
             response["metadata"]["attempts"] += 1
             try:
-                return self.provider.search(request.query, request.top_k, self.timeout)
+                rows = self.provider.search(request.query, request.top_k, self.timeout)
+                if isinstance(rows, SearchResults):
+                    self._provider_diagnostics(response, rows.diagnostics)
+                return rows
             except ProviderError as exc:
+                if exc.diagnostics is not None:
+                    self._provider_diagnostics(response, exc.diagnostics)
                 if not exc.retryable or attempt == self.max_retries:
                     raise
                 sleep(0.25 * (2 ** attempt))
         raise AssertionError("Unreachable retry state")
+
+    @staticmethod
+    def _provider_diagnostics(response, diagnostics):
+        diagnostics = public_backend_diagnostics(diagnostics)
+        metadata = response["metadata"]
+        metadata["backend"] = diagnostics["backend"]
+        metadata["configured_backend"] = diagnostics["configured_backend"]
+        metadata.setdefault("backend_attempts", []).extend(diagnostics["backend_attempts"])
 
 
 def web_search(query: str, top_k: int = 5, *, provider: SearchProvider | None = None,

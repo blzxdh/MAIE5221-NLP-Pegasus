@@ -30,7 +30,7 @@ def _valid_provenance(value):
 
 
 class DeepSeekResearchAgent(ResearchAgent):
-    """Reuse the bounded two-call research loop in explicitly local mode.
+    """Reuse the bounded research loop in explicitly local mode.
 
     Only search.content evidence from the DeepSeek retriever is accepted.
     History is deliberately not configured: remotely obtained content does

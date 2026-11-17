@@ -347,7 +347,7 @@ class DDGSAdapterTests(unittest.TestCase):
     def test_passes_query_limits_backend_safesearch_and_timeout(self):
         rows = [raw_result()]
         with fake_ddgs(rows) as factory:
-            response = DDGSProvider().search("多智能体记忆", 4, 2.5)
+            response = DDGSProvider("duckduckgo").search("多智能体记忆", 4, 2.5)
         factory.assert_called_once_with(timeout=2.5)
         factory.return_value.text.assert_called_once_with(
             "多智能体记忆", max_results=4, backend="duckduckgo", safesearch="moderate"
@@ -357,7 +357,7 @@ class DDGSAdapterTests(unittest.TestCase):
     def test_missing_dependency_has_an_actionable_safe_error(self):
         with patch.dict(sys.modules, {"ddgs": None, "ddgs.exceptions": None}):
             with self.assertRaises(ProviderError) as raised:
-                DDGSProvider().search("agent memory", 5, 10)
+                DDGSProvider("duckduckgo").search("agent memory", 5, 10)
         self.assertEqual(raised.exception.code, "DEPENDENCY_MISSING")
         self.assertFalse(raised.exception.retryable)
         self.assertIn("requirements.txt", raised.exception.message)
@@ -373,14 +373,14 @@ class DDGSAdapterTests(unittest.TestCase):
                 error = exception_class("https://example.org/?token=do-not-print-this")
                 with fake_ddgs(error):
                     with self.assertRaises(ProviderError) as raised:
-                        DDGSProvider().search("agent memory", 5, 10)
+                        DDGSProvider("duckduckgo").search("agent memory", 5, 10)
                 self.assertEqual(raised.exception.code, code)
                 self.assertIs(raised.exception.retryable, retryable)
                 self.assertNotIn("do-not-print-this", raised.exception.message)
 
     def test_exact_no_results_exception_becomes_empty_list(self):
         with fake_ddgs(FakeDDGSException("No results found.")):
-            response = DDGSProvider().search("uncommon query", 5, 10)
+            response = DDGSProvider("duckduckgo").search("uncommon query", 5, 10)
         self.assertEqual(response, [])
 
     def test_other_no_results_messages_are_not_silently_treated_as_empty(self):
@@ -393,13 +393,13 @@ class DDGSAdapterTests(unittest.TestCase):
             with self.subTest(message=message):
                 with fake_ddgs(FakeDDGSException(message)):
                     with self.assertRaises(ProviderError) as raised:
-                        DDGSProvider().search("agent memory", 5, 10)
+                        DDGSProvider("duckduckgo").search("agent memory", 5, 10)
                 self.assertEqual(raised.exception.code, "PROVIDER_ERROR")
                 self.assertNotIn("do-not-print-this", raised.exception.message)
 
     def test_unexpected_ddgs_error_is_safely_handled_by_agent(self):
         with fake_ddgs(RuntimeError("https://example.org/?token=do-not-print-this")):
-            response = web_search("agent memory", provider=DDGSProvider())
+            response = web_search("agent memory", provider=DDGSProvider("duckduckgo"))
         self.assertEqual(response["status"], "error")
         self.assertEqual(response["results"], [])
         self.assertEqual(response["errors"][0]["code"], "PROVIDER_ERROR")
