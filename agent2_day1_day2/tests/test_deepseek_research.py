@@ -65,9 +65,10 @@ def summary(citations=None):
 
 class DeepSeekResearchTests(unittest.TestCase):
     def run_pipeline(self, retrieved=None, query=None, findings=None, task=None):
+        summary_output = summary() if findings is None else findings
         model = ScriptedModel(
             json.dumps({'query': 'retrieval augmented generation'}) if query is None else query,
-            summary() if findings is None else findings)
+            summary_output, summary_output, summary_output)
         reader = Mock()
         reader.run.return_value = retrieval() if retrieved is None else retrieved
         agent = DeepSeekResearchAgent(model=model, retriever=reader)
@@ -113,7 +114,7 @@ class DeepSeekResearchTests(unittest.TestCase):
         self.assert_local(result)
         self.assertEqual(result['errors'][0]['code'], 'INVALID_QUERY_OUTPUT')
         self.assertEqual(result['generated_query'], '')
-        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(len(model.calls), 2)
         reader.run.assert_not_called()
 
     def test_legacy_defaults_still_use_v12_and_500_character_queries(self):

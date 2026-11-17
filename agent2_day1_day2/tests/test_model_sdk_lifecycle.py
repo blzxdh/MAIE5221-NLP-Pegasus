@@ -105,7 +105,12 @@ def test_real_camel_and_sdk_clients_are_fresh_and_closed_on_the_request_loop():
 
 
 @pytest.mark.parametrize("provider", ["deepseek", "hkgai"])
-def test_injected_live_model_retry_uses_new_clients_without_closing_workforce_owner(monkeypatch, tmp_path, provider):
+@pytest.mark.parametrize("failure_type,error_code", [
+    (httpx.ConnectError, "MODEL_CONNECTION_ERROR"),
+    (httpx.ReadTimeout, "MODEL_TIMEOUT"),
+])
+def test_injected_live_model_retry_uses_new_clients_without_closing_workforce_owner(
+        monkeypatch, tmp_path, provider, failure_type, error_code):
     """The explicit model branch used by group workers must also be loop-safe."""
     import camel.models.openai_compatible_model as compatible
     monkeypatch.setenv("HKGAI_BASE_URL", "https://hkgai-offline.invalid/v1")
@@ -126,7 +131,7 @@ def test_injected_live_model_retry_uses_new_clients_without_closing_workforce_ow
         async def handle_async_request(self, request):
             response = await super().handle_async_request(request)
             if len(pairs) == 1:
-                raise httpx.ConnectError("offline transport failure", request=request)
+                raise failure_type("offline transport failure", request=request)
             if "Answer the research question using only" in request.content.decode():
                 body = response.json()
                 body["choices"][0]["message"]["content"] = json.dumps({"evidence_summary": [
@@ -159,7 +164,7 @@ def test_injected_live_model_retry_uses_new_clients_without_closing_workforce_ow
     try:
         with pytest.raises(ModelError) as caught:
             model.complete("Return JSON.", "failed task")
-        assert caught.value.code == "MODEL_ERROR"
+        assert caught.value.code == error_code
         # Retry and summary, then another task: no client from an ended loop is reused.
         for prompt in ("retry query", "summary", "next query", "next summary"):
             assert json.loads(model.complete("Return JSON.", prompt))["query"] == "retrieval evidence"
