@@ -83,6 +83,8 @@ Filer 只读写自己的 `data/workspaces/filer/`，`configs/agents.yaml` 里保
 
 实测（Coordinator 提示词保持原样）：加 `NUDGE` 前 s-001 为 0/3，加之后 3/3。
 
+2026-11-18 复核：Planner 提示词更新（`b8937f2`）后，把 `NUDGE` 置空连跑 4 个纯文件 Workforce 任务，全部成功（见下方 e2e 记录）。NUDGE 对纯文件任务已不是必需；是否删除等待 s-001 在关闭 NUDGE 的情况下跑通一次再定。
+
 ## 与旧原型的差异
 
 旧目录 `project/agents/agent4` 是独立 ChatAgent + 自写 `JsonlLogger`。移植到模板后：
@@ -107,6 +109,17 @@ python -m venv .venv
 测试全部离线：文件操作使用 `tmp_path` 工作区，agent 用 CAMEL `StubModel`，CLI 用假 runtime / 假 agent。不需要 API key、网络或 Docker。
 
 ## 端到端验证记录
+
+### 2026-11-18（Agent 2 修复后复测 + NUDGE 复核）
+
+- **群聊 s-001（检索 + 写文件）仍未跑通**：`mas chat` 群聊把任务交给 planner，searcher 两轮都返回
+  `HTTP_ERROR: Search provider returned HTTP 202.`（`backend=duckduckgo`，没有备用搜索引擎），
+  Workforce 在 filer 之前终止。P0 仍卡在 Agent 2 的备用引擎上，filer 没有被调用。
+  群聊里的 filer 纯文件任务已在 2026-11-16 验证成功。
+- **NUDGE 复核**：Planner 提示词已在 `b8937f2` 更新。把 `filer.NUDGE` 置空后，用 Workforce 连跑 4 个
+  纯文件任务（创建、列表、会议纪要整理等）：4/4 `TaskState.DONE`、quality 95，文件都真实写入并用
+  `read_file` 核对，filer episode 全部 `succeeded`。说明在新提示词 + HKGAI v3 下，NUDGE 对纯文件任务
+  已不是必需；由于 s-001 仍被 Agent 2 阻断，建议保留 NUDGE，等 s-001 在关闭 NUDGE 时跑通一次再删。
 
 ### 2026-11-16（main 最新复验）
 
@@ -160,6 +173,6 @@ $env:PYTHONUTF8=1
 - `read_file` 默认只返回前 4000 字符，长文档需要显式传 `max_chars=0` 才能读全文。
 - 没有创建 / 删除目录的工具（写入时自动建父目录）；名为 `x.md` 的目录无法通过 `delete_file` 删除。
 - 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
-- `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；换模型后建议重跑 s-001 复核。
+- `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；2026-11-18 实测新 Planner 提示词下纯文件任务已不需要它，是否删除等 s-001 复测。
 - Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。
-- s-001 这种"检索 + 写文件"的任务会被 Agent 2 的检索/网络问题提前终止（2026-11-09 复验时 searcher 返回 `HTTP_ERROR`、重试报 `Event loop is closed`；2026-11-16 变成 `INVALID_REQUEST` 解析不到 query），只验证 filer 时用纯文件任务更稳定。
+- s-001 这种"检索 + 写文件"的任务会被 Agent 2 的检索/网络问题提前终止：2026-11-09 是 `HTTP_ERROR` + `Event loop is closed`，2026-11-16 是 `INVALID_REQUEST` 解析不到 query，2026-11-18 是 `Search provider returned HTTP 202`（`backend=duckduckgo`、无备用引擎）。只验证 filer 时用纯文件任务更稳定；跨 agent 的"检索 + 写文件"要等 Agent 2 的备用搜索引擎落地后再测。
