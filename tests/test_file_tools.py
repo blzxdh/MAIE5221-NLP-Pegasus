@@ -258,3 +258,54 @@ def test_atomic_write_persistent_windows_denial_is_bounded(tools, monkeypatch):
     assert t.read_file("a.md") == "original"
     assert t.read_file(f"{BACKUP_DIR}/a.md") == "original"
     assert not list(rt.workspace.root.rglob("*.tmp"))
+
+
+def test_make_dir_creates_nested_directory(tools):
+    _, t = tools
+    assert t.make_dir("notes/2026") == "已创建目录 notes/2026"
+    assert t.list_files(".") == ["notes/"]
+    assert t.list_files("notes") == ["notes/2026/"]
+    assert t.make_dir("notes/2026") == "目录已存在：notes/2026"
+
+
+def test_make_dir_rejects_backup_escape_and_file_collision(tools):
+    _, t = tools
+    assert t.make_dir(f"{BACKUP_DIR}/x").startswith("ERROR:")
+    assert t.make_dir("../outside").startswith("ERROR:")
+    assert t.make_dir("C:/Windows/tmp").startswith("ERROR:")
+    t.write_file("a.md", "x")
+    assert t.make_dir("a.md").startswith("ERROR:")
+
+
+def test_delete_dir_requires_approval_and_only_empty(tools):
+    rt, t = tools
+    t.make_dir("empty")
+    assert t.delete_dir("empty").startswith("ERROR:")   # 默认 deny_all
+    assert rt.workspace.exists("empty")
+
+    t.make_dir("full")
+    t.write_file("full/a.md", "x")
+    rt.policy.approval_fn = lambda action: True
+    assert t.delete_dir("full").startswith("ERROR:")    # 非空目录不删
+    assert rt.workspace.exists("full/a.md")
+
+    assert t.delete_dir("empty").startswith("已删除目录")
+    assert not rt.workspace.exists("empty")
+    assert t.delete_dir("empty").startswith("ERROR:")
+    assert t.delete_dir("full/a.md").startswith("ERROR:")
+
+
+def test_delete_dir_cannot_remove_workspace_root(tools):
+    _, t = tools
+    assert t.delete_dir(".").startswith("ERROR:")
+
+
+def test_list_files_recursive_hides_backup(tools):
+    _, t = tools
+    t.write_file("notes/a.md", "v1")
+    t.write_file("notes/sub/b.md", "v2")
+    t.write_file("notes/a.md", "v3")   # 生成 .backup/notes/a.md
+    assert t.list_files("notes", recursive=True) == ["notes/a.md", "notes/sub/", "notes/sub/b.md"]
+    root_listing = t.list_files(".", recursive=True)
+    assert root_listing == ["notes/", "notes/a.md", "notes/sub/", "notes/sub/b.md"]
+    assert all(not item.casefold().startswith(f"{BACKUP_DIR}/") for item in root_listing)
