@@ -25,14 +25,17 @@ read_file(path, max_chars=4000) -> str    # 超过 max_chars 截断并标注全�
 write_file(path, content) -> str          # 覆盖前备份到 .backup/；临时文件 + os.replace 原子写入
 edit_file(path, old, new) -> str          # old 必须恰好出现一次；修改前备份；原子写入
 delete_file(path) -> str                  # rt.policy.check(Action(..., "file_delete", path)) 先审批
-list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列出
+list_files(path=".", recursive=False) -> list[str]   # 目录以 / 结尾；recursive=True 递归列出；.backup/ 不列出
+make_dir(path) -> str                     # 创建目录（可多级）；.backup/ 下不允许
+delete_dir(path) -> str                   # 删除空目录，需要人类批准；非空目录拒绝
 ```
 
-- 后缀白名单来自 `config.ALLOWED_DOC_SUFFIXES`（`.md` / `.txt`）。
-- 所有路径经 `Workspace.resolve()`，拒绝绝对路径、`../` 和符号链接逃逸。
+- 后缀白名单来自 `config.ALLOWED_DOC_SUFFIXES`（`.md` / `.txt`），只作用于文件；目录名不受后缀限制。
+- 所有路径经 `Workspace.resolve()`，拒绝绝对路径、`../` 和符号链接逃逸；递归列举会跳过工作区内的符号链接。
 - 单文档上限 `MAX_DOC_BYTES = 1_000_000` 字节。
 - 读文件默认最多返回 `DEFAULT_READ_CHARS = 4000` 字符：1 MB 文档约 25 万 token，整份塞进上下文会直接挤爆窗口。截断时在末尾标注全文长度，需要全文时显式传 `max_chars=0`。
-- `.backup/` 是保留目录，各平台统一按大小写折叠后的名称保护。`write_file` / `edit_file` / `delete_file` 拒绝 `.backup/`、`.BACKUP/` 等路径，也会检查解析后的符号链接目标。`read_file` 可读回备份。
+- `.backup/` 是保留目录，各平台统一按大小写折叠后的名称保护。`write_file` / `edit_file` / `delete_file` / `make_dir` / `delete_dir` 拒绝 `.backup/`、`.BACKUP/` 等路径，也会检查解析后的符号链接目标。`read_file` 可读回备份。
+- 目录操作：`make_dir` 可一次建多级目录，已存在时返回提示而不是报错；`delete_dir` 只删除空目录，非空目录、工作区根目录和普通文件都会被拒绝，审批通过后才真正删除。
 - 正文和备份都先写入同目录中独占创建的随机临时文件，再通过 `os.replace` 替换目标。并发写入使用各自的临时文件。写入或替换发生异常时清理本次临时文件，原目标保留。
 - Windows 并发替换若返回 WinError 5/32/33，最多尝试 3 次，间隔 10ms、20ms；其他错误立即返回失败，持续拒绝也会返回 ERROR，保留原文件和已有备份。原子替换不提供多操作事务或并发编辑合并。
 - 错误字符串把宿主机绝对路径换成相对路径（`ERROR: 文件不存在：notes/a.md`），不把本机目录结构喂给模型。
@@ -47,7 +50,7 @@ list_files(path=".") -> list[str]         # 目录以 / 结尾；.backup/ 不列
 默认验收检查以下失败条件。
 
 - 回答里出现 `ERROR:`；
-- 回答声称"已创建 / 已写入 / 已删除…"，但本轮没有调用 `write_file` / `edit_file` / `delete_file`；
+- 回答声称"已创建 / 已写入 / 已删除…"，但本轮没有调用 `write_file` / `edit_file` / `delete_file` / `make_dir` / `delete_dir`；
 - 任务文本要求改动文件（写类动词 + `.md` / `.txt` / 文件等线索），但本轮没有任何写操作调用。
 
 缺少实际文件工具调用、且无法确定任务是否要求变更时，结果记录为 `unverified`。该状态进入 Workforce 后会触发失败处理，经历统计会单独计数。读取和列目录同样需要文件工具证据。可传入公共基类的 `result_validator`，检查任务要求的目标路径、内容等业务条件。
@@ -169,9 +172,9 @@ $env:PYTHONUTF8=1
 
 ## 已知限制
 
-- `list_files` 只列一层，不递归；`.backup/` 不出现在列表里，只能用已知路径 `read_file` 读回。
+- `list_files` 默认只列一层，需要递归时显式传 `recursive=true`；`.backup/` 不出现在列表里，只能用已知路径 `read_file` 读回。
 - `read_file` 默认只返回前 4000 字符，长文档需要显式传 `max_chars=0` 才能读全文。
-- 没有创建 / 删除目录的工具（写入时自动建父目录）；名为 `x.md` 的目录无法通过 `delete_file` 删除。
+- `delete_dir` 只删除空目录，不支持递归删除；目录改名 / 移动也没有单独工具（可以 read_file + write_file + delete_file 组合完成）。
 - 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
 - `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；2026-11-18 实测新 Planner 提示词下纯文件任务已不需要它，是否删除等 s-001 复测。
 - Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。

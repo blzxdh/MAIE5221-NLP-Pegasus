@@ -30,8 +30,8 @@ NUDGE = (
 #: 这些词说明回答在声称一次文件变更，必须有对应的工具调用佐证
 _CLAIM_WORDS = ("已创建", "已写入", "已覆盖", "已修改", "已更新", "已删除", "文件已保存")
 
-#: 只有这些工具会真正改动文件；read_file / list_files 不能作为“已写入”的证据
-_MUTATION_TOOLS = frozenset({"write_file", "edit_file", "delete_file"})
+#: 只有这些工具会真正改动工作区；read_file / list_files 不能作为“已写入”的证据
+_MUTATION_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "make_dir", "delete_dir"})
 
 #: 任务文本里出现这些动词，说明它要求改动文件
 _WRITE_INTENT = re.compile(

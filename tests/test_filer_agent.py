@@ -52,6 +52,9 @@ def test_system_prompt_states_the_rules():
         ("已写入 notes/a.md", [tool_call("write_file")], True),
         ("已修改 notes/a.md", [tool_call("edit_file")], True),
         ("已删除 a.md", [tool_call("delete_file")], True),
+        ("已创建目录 notes/2026", [tool_call("make_dir")], True),
+        ("已删除目录 notes/2026", [tool_call("delete_dir")], True),
+        ("已创建目录 notes/2026", [tool_call("list_files", result=["notes/"])], False),
         ("文件已创建", [], False),                        # 只口头报成功，没有工具证据
         ("已创建 a.md", [tool_call("read_file")], False),  # 调了工具，但不是写操作
         ("完成。ERROR: 文件不存在：a.md", [tool_call("read_file")], False),
