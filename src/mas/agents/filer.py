@@ -5,6 +5,7 @@ import re
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
+from ..core.task_context import worker_task
 from ..tools.file_tools import DocFileTools
 
 SYSTEM = (
@@ -24,14 +25,16 @@ SYSTEM = (
 NUDGE = (
     "\n\n[执行要求] 涉及文件变更时，必须调用 write_file / edit_file / delete_file 真正改动文件，"
     "并用 list_files / read_file 核对；只输出文件内容、或只声称“已创建”都不算完成。"
+    "创建或删除空目录时使用 make_dir / delete_dir，写文件和建目录是各自的操作。"
     "读取或列目录任务调用 read_file / list_files，依据工具的实际结果回答。"
 )
 
 #: 这些词说明回答在声称一次文件变更，必须有对应的工具调用佐证
 _CLAIM_WORDS = ("已创建", "已写入", "已覆盖", "已修改", "已更新", "已删除", "文件已保存")
 
-#: 只有这些工具会真正改动工作区；read_file / list_files 不能作为“已写入”的证据
-_MUTATION_TOOLS = frozenset({"write_file", "edit_file", "delete_file", "make_dir", "delete_dir"})
+#: 目录操作和文件操作分别提供证据。
+_FILE_MUTATIONS = frozenset({"write_file", "edit_file", "delete_file"})
+_DIR_MUTATIONS = frozenset({"make_dir", "delete_dir"})
 
 #: 任务文本里出现这些动词，说明它要求改动文件
 _WRITE_INTENT = re.compile(
@@ -42,15 +45,44 @@ _WRITE_INTENT = re.compile(
 
 #: 配合动词判断这是不是一个文件任务（避免把“解释一下这个概念”误判成写文件）
 _FILE_HINTS = (".md", ".txt", "文件", "file", "notes", "path")
+_DIR_HINT = re.compile(r"文件夹|目录|\b(?:director(?:y|ies)|folders?)\b", re.IGNORECASE)
+_FILE_WRITE = re.compile(r"写入|保存|覆盖|编辑|追加|\b(?:write|save|overwrite|edit|append)\b")
+_CLAUSE_BREAK = re.compile(r"[，,；;。\n]|然后|[并再](?=把|将|写入|保存|编辑|修改|删除|创建|新建)"
+                           r"|\b(?:and then|then|and)\b", re.IGNORECASE)
+_NEGATED = re.compile(r"^(?:请)?(?:不要|不必|无需|禁止|do not\b|don't\b|never\b)")
+
+
+def _mutation_kinds(text: str, *, claims: bool = False) -> set[str]:
+    kinds = set()
+    for clause in _CLAUSE_BREAK.split(text.lower()):
+        if _NEGATED.match(clause.strip()):
+            continue
+        if claims:
+            if not any(word in clause for word in _CLAIM_WORDS):
+                continue
+        elif not _WRITE_INTENT.search(clause):
+            continue
+        has_file_hint = any(hint in clause for hint in _FILE_HINTS)
+        if _FILE_WRITE.search(clause) and has_file_hint:
+            kinds.add("file")
+        elif _DIR_HINT.search(clause):
+            kinds.add("directory")
+        elif has_file_hint:
+            kinds.add("file")
+    return kinds
 
 
 class FilerAgent(MasAgent):
     """文件 agent 的成败判定：要有真实工具证据，不能只凭模型自称完成。"""
 
     def _before(self, input_message):
-        self._request_text = (
-            input_message if isinstance(input_message, str) else getattr(input_message, "content", "")
-        ) or ""
+        identity = worker_task.get()
+        if identity is not None and identity.content is not None:
+            self._request_text = identity.content
+        else:
+            self._request_text = (
+                input_message if isinstance(input_message, str) else getattr(input_message, "content", "")
+            ) or ""
         ep, message = super()._before(input_message)
         body = message if isinstance(message, str) else message.content
         message = (
@@ -72,25 +104,18 @@ class FilerAgent(MasAgent):
             return base_ok, text, error
         if "ERROR:" in text:
             return False, text, "工具执行失败（回答中出现 ERROR）"
-        used = self._used_mutation_tools(response)
-        if not used and any(word in text for word in _CLAIM_WORDS):
+        used = {item["tool"] for item in self.tool_results(response)}
+        required = _mutation_kinds(getattr(self, "_request_text", ""))
+        required.update(_mutation_kinds(text, claims=True))
+        if "file" in required and not used.intersection(_FILE_MUTATIONS):
+            return False, text, "任务要求改动文件，但本轮没有调用文件写操作工具"
+        if required == {"directory"} and not used.intersection(_DIR_MUTATIONS):
+            return False, text, "任务要求改动目录，但本轮没有调用目录操作工具"
+        if not used.intersection(_FILE_MUTATIONS | _DIR_MUTATIONS) and any(word in text for word in _CLAIM_WORDS):
             return False, text, "声称完成了文件操作，但本轮没有调用写操作工具"
-        if not used and self._looks_like_write_task():
-            return False, text, "任务要求改动文件，但本轮没有调用任何写操作工具"
-        if not any(item["tool"] in DocFileTools.TOOL_METHODS for item in self.tool_results(response)):
+        if not used.intersection(DocFileTools.TOOL_METHODS):
             return None, text, "缺少文件工具执行证据，结果未验证"
         return True, text, None
-
-    def _used_mutation_tools(self, response) -> set[str]:
-        # tool_results() 由 MasAgent 统一归一化（兼容 dict / CAMEL ToolCallingRecord）
-        return {item["tool"] for item in self.tool_results(response)} & _MUTATION_TOOLS
-
-    def _looks_like_write_task(self) -> bool:
-        text = getattr(self, "_request_text", "") or ""
-        if not _WRITE_INTENT.search(text):
-            return False
-        lowered = text.lower()
-        return any(hint in lowered for hint in _FILE_HINTS)
 
 
 def build_filer(rt: AgentRuntime, model=None) -> MasAgent:

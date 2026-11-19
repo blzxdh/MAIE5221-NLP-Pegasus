@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 class SandboxViolation(PermissionError):
@@ -22,7 +22,7 @@ class Workspace:
 
     def resolve(self, rel_path: str | Path) -> Path:
         p = Path(rel_path)
-        if p.is_absolute():
+        if p.is_absolute() or PureWindowsPath(rel_path).anchor:
             raise SandboxViolation(f"[{self.agent_id}] 只接受相对路径：{rel_path}")
         full = (self.root / p).resolve()  # resolve 会展开符号链接
         if full != self.root and self.root not in full.parents:

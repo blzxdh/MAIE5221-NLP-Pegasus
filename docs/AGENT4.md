@@ -51,7 +51,7 @@ delete_dir(path) -> str                   # 删除空目录，需要人类批准
 
 - 回答里出现 `ERROR:`；
 - 回答声称"已创建 / 已写入 / 已删除…"，但本轮没有调用 `write_file` / `edit_file` / `delete_file` / `make_dir` / `delete_dir`；
-- 任务文本要求改动文件（写类动词 + `.md` / `.txt` / 文件等线索），但本轮没有任何写操作调用。
+- 任务要求改动文件时，需要 `write_file` / `edit_file` / `delete_file` 的证据。只调用目录工具无法通过文件验收。单独的目录变更任务需要 `make_dir` / `delete_dir` 的证据。
 
 缺少实际文件工具调用、且无法确定任务是否要求变更时，结果记录为 `unverified`。该状态进入 Workforce 后会触发失败处理，经历统计会单独计数。读取和列目录同样需要文件工具证据。可传入公共基类的 `result_validator`，检查任务要求的目标路径、内容等业务条件。
 
@@ -113,11 +113,16 @@ python -m venv .venv
 
 ## 端到端验证记录
 
+### 2026-11-19（目录操作验收修复，Docker + DeepSeek Flash）
+
+- 实际创建目录和文档，核对文件内容。空目录在批准后删除。首次递归列目录时，模型直接复述了先前列出的内容，记为 `unverified`。在新会话中确认调用 `list_files(recursive=true)` 并返回嵌套文件路径。
+- 群聊 s-001 中，DuckDuckGo 返回错误，Brave 限流，Yahoo 取得检索结果。Searcher 和 Filer 子任务均为 `DONE`，实际生成了含多条 Python 3.13 新特性和来源链接的 `notes/py313.md`。
+
 ### 2026-11-18（Agent 2 修复后复测 + NUDGE 复核）
 
 - **群聊 s-001（检索 + 写文件）仍未跑通**：`mas chat` 群聊把任务交给 planner，searcher 两轮都返回
-  `HTTP_ERROR: Search provider returned HTTP 202.`（`backend=duckduckgo`，没有备用搜索引擎），
-  Workforce 在 filer 之前终止。P0 仍卡在 Agent 2 的备用引擎上，filer 没有被调用。
+  `HTTP_ERROR: Search provider returned HTTP 202.`（`backend=duckduckgo`），
+  Workforce 在调用 filer 之前终止。该次记录未观察到备用引擎的尝试。当前主分支的默认检索已配置备用引擎。
   群聊里的 filer 纯文件任务已在 2026-11-16 验证成功。
 - **NUDGE 复核**：Planner 提示词已在 `b8937f2` 更新。把 `filer.NUDGE` 置空后，用 Workforce 连跑 4 个
   纯文件任务（创建、列表、会议纪要整理等）：4/4 `TaskState.DONE`、quality 95，文件都真实写入并用
@@ -178,4 +183,4 @@ $env:PYTHONUTF8=1
 - 成败判定依赖 CAMEL 的 `response.info["tool_calls"]`；如果上层替换了 ChatAgent 的实现，需要同步调整。
 - `NUDGE` 是针对当前模型行为的工程手段，不是通用解法；2026-11-18 实测新 Planner 提示词下纯文件任务已不需要它，是否删除等 s-001 复测。
 - Coordinator 的子任务措辞会放大"直接作答"的倾向；如果 B 后续调整 `orchestration/prompts.py`，建议重跑 s-001 观察是否还有必要保留 `NUDGE`。
-- s-001 这种"检索 + 写文件"的任务会被 Agent 2 的检索/网络问题提前终止：2026-11-09 是 `HTTP_ERROR` + `Event loop is closed`，2026-11-16 是 `INVALID_REQUEST` 解析不到 query，2026-11-18 是 `Search provider returned HTTP 202`（`backend=duckduckgo`、无备用引擎）。只验证 filer 时用纯文件任务更稳定；跨 agent 的"检索 + 写文件"要等 Agent 2 的备用搜索引擎落地后再测。
+- s-001 依赖检索先取得可读来源。历史失败包括 2026-11-09 的 `HTTP_ERROR` 和 `Event loop is closed`、2026-11-16 的 `INVALID_REQUEST`，以及 2026-11-18 的 DuckDuckGo HTTP 202。要复核跨 Agent 流程，请确认检索容器与待测提交一致。

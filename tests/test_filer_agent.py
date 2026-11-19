@@ -91,6 +91,33 @@ def test_filer_accepts_write_task_with_tool_call(filer):
     assert ok is True and error is None
 
 
+def test_directory_only_task_does_not_require_a_file_mutation(filer):
+    filer._request_text = "删除 notes/empty 空目录，不要删除任何文件。"
+    ok, _, _ = filer.judge_success(reply("已删除空目录", [tool_call("delete_dir")]), None)
+    assert ok is True
+    ok, _, _ = filer.judge_success(reply("完成", [tool_call("list_files", result=[])]), None)
+    assert ok is False
+
+
+def test_worker_cannot_pass_a_file_write_with_only_mkdir(filer):
+    import asyncio
+
+    from camel.tasks import Task
+    from camel.tasks.task import TaskState
+    from mas.orchestration.worker import TaskAwareWorker
+    from scripts.smoke_coder import ScriptedCoderModel
+
+    model = ScriptedCoderModel([("make_dir", {"path": "archive"}), None])
+    agent = build_filer(filer.runtime, model=model)
+    agent.enforce_worker_result = True
+    worker = TaskAwareWorker("filer", agent, use_agent_pool=False)
+    task = Task(id="write-report", content="创建 archive 目录，并把指定内容写入该目录中的 report.md。")
+    assert asyncio.run(worker._process_task(task, [])) == TaskState.FAILED
+    assert filer.runtime.workspace.resolve("archive").is_dir()
+    assert not filer.runtime.workspace.exists("archive/report.md")
+    assert filer.runtime.memory.list_episodes()[-1].success is False
+
+
 def test_filer_read_only_task_without_evidence_is_unverified(filer):
     filer._request_text = "这个目录里有哪些文件？"
     ok, _, error = filer.judge_success(reply("目前工作区是空的"), None)
