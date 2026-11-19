@@ -93,6 +93,8 @@ class CoderSession:
         self.actions: list[dict] = []
         self.tests: dict | None = None
         self.test_fingerprint: str | None = None
+        self.last_test_fingerprint: str | None = None
+        self.reuse_tests = False
         self.test_runs = 0
         self.exhausted = False
         self.handoff: dict | None = None

@@ -20,7 +20,7 @@ from ..core.task_context import worker_task
 from ..memory.store import JsonlStore
 from ..results import ToolResult
 from ..tools.code_tools import CodeTools
-from ..tools.coder_support import CoderSession, code_path, redact, snapshot
+from ..tools.coder_support import CoderSession, code_path, fingerprint, redact, snapshot
 from ..tools.git_tools import GitTools
 from .coder_models import CoderTask, CoderTaskResult
 
@@ -229,6 +229,7 @@ class CoderAgent(MasAgent):
                 raise RuntimeError("不能在一个 CoderAgent 上嵌套任务")
             self.reset()
             self.session.reset()
+            self.session.reuse_tests = task.auto_verify
             if _cancel_event is not None:
                 self.session.cancel_event = _cancel_event
             self._summary = ""
@@ -245,8 +246,8 @@ class CoderAgent(MasAgent):
                     outcome = self.code_tools.write_code(path, content)
                     if not outcome["ok"]:
                         raise ValueError(outcome.get("error", "输入文件导入失败"))
-                # Imported files are inputs, not tool evidence produced by the worker.
-                self.session.actions.clear()
+                    # Imported files are inputs and do not consume the worker's action budget.
+                    self.session.actions.clear()
                 prompt = json.dumps({
                     "task_id": task.task_id, "description": task.description,
                     "required_tools": task.required_tools, "test_path": task.test_path,
@@ -280,7 +281,8 @@ class CoderAgent(MasAgent):
                     if (task.auto_verify and not success and "run_tests" in task.required_tools
                             and not self.session.handoff and not self.session.exhausted and not self.session.cancelled
                             and self.runtime.workspace.exists(task.test_path)
-                            and (self.session.tests is None or self.session.test_fingerprint is None)):
+                            and (self.session.last_test_fingerprint != fingerprint(snapshot(self.runtime))
+                                 or bool(self.session.tests and self.session.tests.get("test_path") != task.test_path))):
                         evidence = self.code_tools.run_tests(task.test_path)
                         success, error = self.session.check(task.required_tools, test_path=task.test_path)
                         ep = self.runtime.memory.start_episode("Verify the current deliverable", task.task_id, task.parent_id)

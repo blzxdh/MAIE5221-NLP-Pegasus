@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 
 from camel.agents import ChatAgent
 from camel.societies.workforce import Workforce
@@ -71,7 +72,8 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
                        f"{worker.runtime.config.description}\n{worker.runtime.config.prompt}"
                        for aid, worker in workers.items() if isinstance(worker, MasAgent))
     role = planner_runtime.config.prompt if planner_runtime else ""
-    team_context = f"\n{role}\nWorker roster:\n{roster}" if roster else ""
+    team_context = (f"\n{role}\nWorker roster:\n{roster}\nCurrent date: {date.today().isoformat()}. "
+                    "Include the date in delegated time-sensitive research tasks.") if roster else ""
     coordinator = ChatAgent(system_message=prompts.COORDINATOR_SYSTEM + team_context, model=model,
                             agent_id="planner-coordinator")
     task_agent = ChatAgent(system_message=prompts.TASK_AGENT_SYSTEM + team_context, model=model,

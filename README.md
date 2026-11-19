@@ -42,6 +42,16 @@ mas chat                                              # 交互模式：@agent �
 - 所有消息写入 `data/runs/<run_id>/chat.jsonl`，`channel` 为 `group` 或 `private:<agent>`，带 `task_id`、`success`、`duration_s`，群聊还记录子任务分配。
 - 危险操作仍会弹出人工审批；单条消息出错只返回错误，不会退出会话。
 
+## 自定义群聊角色
+
+复制 `configs/agents.yaml`，按团队需要更换角色 ID。给每个自定义 ID 填写 `kind`，选项为 `planner`、`searcher`、`coder` 或 `filer`。团队包含一个协调角色和至少一个执行角色。`role` 是显示名称，`description` 描述能力，`prompt` 定义分工。给协调角色配置 `prompt` 后，群聊可询问关键缺失信息，并用同一个任务 ID 接收下一条群聊回复。
+
+```bash
+MAS_DATA_DIR=data/editorial mas chat --team configs/editorial.yaml
+```
+
+在 `sandbox` 中设置 `retrieval_provider: deepseek` 可使用 DeepSeek 网页检索，复用 `.env` 中的 `DEEPSEEK_API_KEY`。该请求由宿主程序向 DeepSeek 发出。未配置该选项时使用原有容器检索。代码角色可通过 `required_tools` 指定验收工具，默认要求实际通过 `run_tests`。仅交付文稿或网页的角色可配置 `[write_code, read_code]`。代码交接会把通过验证的文件副本传给后续代码角色，各角色继续使用自己的工作区。
+
 ## 执行后端
 
 运行任务前，启动 Docker Linux 引擎并构建镜像：

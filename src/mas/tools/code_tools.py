@@ -97,16 +97,20 @@ class CodeTools(MasToolkit):
             timeout: 超时秒数。
         """
         def test():
-            if self.session.test_runs >= self.session.max_test_runs:
-                self.session.exhausted = True
-                raise RuntimeError("测试 / 修复轮数已耗尽")
-            self.session.test_runs += 1
-            self.session.tests, self.session.test_fingerprint = None, None
             full = self.rt.workspace.resolve(path)
             rel = full.relative_to(self.rt.workspace.root).as_posix()
             if any(p.startswith(".") for p in full.relative_to(self.rt.workspace.root).parts):
                 raise ValueError("测试路径不能指向内部目录")
             before = fingerprint(snapshot(self.rt))
+            if (self.session.reuse_tests and self.session.test_fingerprint == before
+                    and self.session.tests and self.session.tests.get("test_path") == rel):
+                return {**self.session.tests, "reused": True}
+            if self.session.test_runs >= self.session.max_test_runs:
+                self.session.exhausted = True
+                raise RuntimeError("测试 / 修复轮数已耗尽")
+            self.session.test_runs += 1
+            self.session.tests, self.session.test_fingerprint = None, None
+            self.session.last_test_fingerprint = before
             report = f".mas/test-results/{uuid.uuid4().hex}.xml"
             self.rt.workspace.resolve(report).parent.mkdir(parents=True, exist_ok=True)
             result = self.rt.executor.run_argv([
