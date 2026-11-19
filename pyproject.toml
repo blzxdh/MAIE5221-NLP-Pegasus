@@ -15,6 +15,7 @@ dependencies = [
     "rank-bm25>=0.2.2",     # A：经验检索
     "jieba>=0.42",          # A：中文分词
     "docker>=7.0",          # A：DockerExecutor
+    "httpx>=0.27,<1",
     "ddgs==9.16.1",         # C：与独立检索模块使用相同 provider
     "beautifulsoup4>=4.12,<5", # C：网页正文提取
 ]

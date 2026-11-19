@@ -17,12 +17,14 @@ from camel.agents import ChatAgent
 from camel.societies.workforce import Workforce
 from camel.societies.workforce.utils import FailureHandlingConfig, RecoveryStrategy
 from camel.tasks import Task
+from camel.tasks.task import TaskState
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..llm import create_model
 from . import prompts
 from .coder_handoff import PlannerCoder as PlannerCoder
+from .hitl import needs_clarification
 from .worker import TaskAwareWorkforce
 
 
@@ -64,9 +66,15 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
       - 根据 planner 经验库中各 agent 的成功率调整分配（可作为原创点）
     """
     model = model or create_model()
-    coordinator = ChatAgent(system_message=prompts.COORDINATOR_SYSTEM, model=model,
+    configured_team = bool(planner_runtime and planner_runtime.config.prompt)
+    roster = "\n".join(f"{aid}: {worker.runtime.config.role} ({worker.runtime.config.kind}). "
+                       f"{worker.runtime.config.description}\n{worker.runtime.config.prompt}"
+                       for aid, worker in workers.items() if isinstance(worker, MasAgent))
+    role = planner_runtime.config.prompt if planner_runtime else ""
+    team_context = f"\n{role}\nWorker roster:\n{roster}" if roster else ""
+    coordinator = ChatAgent(system_message=prompts.COORDINATOR_SYSTEM + team_context, model=model,
                             agent_id="planner-coordinator")
-    task_agent = ChatAgent(system_message=prompts.TASK_AGENT_SYSTEM, model=model,
+    task_agent = ChatAgent(system_message=prompts.TASK_AGENT_SYSTEM + team_context, model=model,
                            agent_id="planner-task")
     wf = TaskAwareWorkforce(
         "MAIE5221 Multi-Agent System",
@@ -81,6 +89,7 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
                                 RecoveryStrategy.DECOMPOSE, RecoveryStrategy.REASSIGN],
         ),
     )
+    wf.clarification_model = model if configured_team else None
     if planner_runtime is None:
         first_runtime = next((getattr(worker, "runtime", None) for worker in workers.values()), None)
         planner_runtime = AgentRuntime(
@@ -108,12 +117,25 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
 
 def run_task(wf: Workforce, content: str, task_id: str) -> Task:
     """同步执行一个顶层任务，返回带 result / state 的 Task。"""
+    question = needs_clarification(content, getattr(wf, "clarification_model", None))
+    if question:
+        return Task(content=content, id=task_id, state=TaskState.OPEN, result=question,
+                    additional_info={"status": "needs_input"})
     planners = [agent for agent in (wf.coordinator_agent, wf.task_agent) if isinstance(agent, MasAgent)]
     previous = [(agent, agent.current_task_id, agent.current_parent_id) for agent in planners]
     try:
         for agent in planners:
             agent.current_task_id, agent.current_parent_id = task_id, None
-        return wf.process_task(Task(content=content, id=task_id))
+        task = wf.process_task(Task(content=content, id=task_id))
+        for sub in task.subtasks:
+            outcome = (sub.additional_info or {}).get("coder_result", {})
+            handoff = outcome.get("handoff") or {}
+            if outcome.get("status") == "needs_input" and handoff.get("target") == "human":
+                task.state = TaskState.OPEN
+                task.result = handoff.get("needed_input") or handoff["reason"]
+                task.additional_info = dict(task.additional_info or {}, status="needs_input")
+                break
+        return task
     finally:
         for agent, old_task, old_parent in previous:
             agent.current_task_id, agent.current_parent_id = old_task, old_parent

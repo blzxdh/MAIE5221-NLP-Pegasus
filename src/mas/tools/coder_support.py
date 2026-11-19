@@ -12,7 +12,8 @@ from typing import Callable
 from ..core.runtime import AgentRuntime
 
 INTERNAL_DIRS = {".git", ".mas", "__pycache__", ".pytest_cache", ".venv", "venv"}
-TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".ini", ".cfg", ".json", ".yaml", ".yml"}
+TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".ini", ".cfg", ".json", ".yaml", ".yml",
+                 ".html", ".css", ".js"}
 SECRET_KEYS = ("GITHUB_TOKEN", "DEEPSEEK_API_KEY", "HKGAI_API_KEY", "GITHUB_ACCESS_TOKEN")
 
 
@@ -45,7 +46,7 @@ def code_path(rt: AgentRuntime, path: str) -> tuple[Path, str]:
     if any(p in INTERNAL_DIRS or p.startswith(".env") for p in relative.parts):
         raise ValueError("不能通过代码工具访问内部目录或 .env 文件")
     if full.suffix.lower() not in TEXT_SUFFIXES and full.name != ".gitignore":
-        raise ValueError("仅支持 Python 源码、文本项目配置及 .md / .txt 文档")
+        raise ValueError("仅支持 Python、网页源码、文本项目配置及 .md / .txt 文档")
     return full, relative.as_posix()
 
 

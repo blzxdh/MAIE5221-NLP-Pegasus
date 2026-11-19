@@ -5,7 +5,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 
 ACCEPTANCE_TOOLS = frozenset({"run_tests", "run_code", "git_init", "git_status", "git_log",
-                              "git_commit", "git_push", "git_remote", "git_clone"})
+                              "git_commit", "git_push", "git_remote", "git_clone", "write_code", "read_code"})
 
 
 @dataclass
@@ -19,6 +19,7 @@ class CoderTask:
     test_path: str = "tests"  # 仅在 required_tools 包含 run_tests 时作为验收目标。
     inputs: dict[str, str] = field(default_factory=dict)
     context: list[str] = field(default_factory=list)
+    auto_verify: bool = False
 
     def __post_init__(self):
         self.required_tools = tuple(self.required_tools)
@@ -45,6 +46,7 @@ class CoderTaskResult:
     git: dict = field(default_factory=dict)
     handoff: dict | None = None
     agent_id: str = "coder"
+    workspace_files: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -184,6 +184,7 @@ class ChatRouter:
         self.log_dir = Path(log_dir) if log_dir else runs_dir() / self.run_id
         self.context_messages = context_messages
         self.history: list[dict] = []
+        self.pending_task: tuple[str, str, str] | None = None
 
     @property
     def log_path(self) -> Path:
@@ -241,26 +242,34 @@ class ChatRouter:
 
     def _group(self, body: str) -> ChatReply:
         context = self.group_context()
-        task_id = f"t-{uuid.uuid4().hex[:8]}"
+        pending = self.pending_task
+        task_id = pending[0] if pending else f"t-{uuid.uuid4().hex[:8]}"
         self._log(HUMAN, "group", body, recipients=["planner", *self.agents], task_id=task_id)
         if self.workforce is None or self._run_task is None:
             content = "群聊需要 Workforce，目前只能私聊：" + "、".join(f"@{a}" for a in self.agents)
             return ChatReply("system", "group", content, None, task_id)
         prompt = (f"[群聊上下文，最近 {self.context_messages} 条，仅供参考]\n{context}\n\n[当前请求]\n{body}"
                   if context else body)
+        if pending:
+            _, original, question = pending
+            prompt = f"{original}\n\n[澄清问题]\n{question}\n\n[用户补充]\n{body}"
         start = time.time()
         subtasks = []
+        awaiting = False
         try:
             task = self._run_task(self.workforce, prompt, task_id)
             state = str(getattr(task, "state", ""))
-            success = state.endswith("DONE") if state else None
             content = format_result_text(getattr(task, "result", "")) or f"任务结束，状态：{state}"
+            awaiting = (getattr(task, "additional_info", None) or {}).get("status") == "needs_input"
+            success = state.endswith("DONE") if state and not awaiting else None
             subtasks = _subtask_rows(task, self.workforce)
         except Exception as error:
             content, success = f"{type(error).__name__}: {error}", False
+        self.pending_task = (task_id, prompt, content) if awaiting else None
         reply = ChatReply("planner", "group", content, success, task_id, round(time.time() - start, 3), subtasks)
         self._log("planner", "group", content, task_id=task_id, success=success,
-                  duration_s=reply.duration_s, subtasks=subtasks or None)
+                  duration_s=reply.duration_s, subtasks=subtasks or None,
+                  status="needs_input" if awaiting else None)
         return reply
 
     def _command(self, text: str) -> ChatReply:

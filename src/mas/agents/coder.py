@@ -12,6 +12,7 @@ from camel.messages import BaseMessage
 from camel.responses import ChatAgentResponse
 from camel.societies.workforce.utils import TaskResult
 from camel.toolkits import FunctionTool
+from openai import APIConnectionError, APITimeoutError
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
@@ -234,6 +235,7 @@ class CoderAgent(MasAgent):
             self.last_result = None
             self._task, self._in_task = task, True
             self.current_task_id = task.task_id
+            self.current_parent_id = task.parent_id
             started, rounds, success, error = time.monotonic(), 0, False, None
             fatal_error = False
             initial = {}
@@ -243,19 +245,47 @@ class CoderAgent(MasAgent):
                     outcome = self.code_tools.write_code(path, content)
                     if not outcome["ok"]:
                         raise ValueError(outcome.get("error", "输入文件导入失败"))
+                # Imported files are inputs, not tool evidence produced by the worker.
+                self.session.actions.clear()
                 prompt = json.dumps({
                     "task_id": task.task_id, "description": task.description,
                     "required_tools": task.required_tools, "test_path": task.test_path,
                     "context_data": task.context,
                     "input_files": list(task.inputs),
+                    "execution_notes": "Build the smallest working deliverable. Use the supplied files. "
+                    "Keep each write small and write all output before final tests under the requested test path.",
                 }, ensure_ascii=False)
                 for rounds in range(1, max_rounds + 1):
                     if self.session.cancelled:
                         error = "任务已取消"
                         break
-                    response = self.step(prompt)
+                    try:
+                        response = self.step(prompt)
+                    except (APIConnectionError, APITimeoutError, json.JSONDecodeError) as exc:
+                        error = type(exc).__name__
+                        if self.session.cancelled or rounds == max_rounds:
+                            break
+                        # A malformed tool argument was never executed. Inspect files already
+                        # written, then retry with smaller, complete tool calls.
+                        self.reset()
+                        prompt = json.dumps({
+                            "description": task.description, "context_data": task.context,
+                            "required_tools": task.required_tools, "test_path": task.test_path,
+                            "instruction": "恢复暂时失败的任务。检查已写的文件，继续完成剩余工作。"
+                                           "不要重写已完成文件。把很长的文件分成更小的工具调用。",
+                        }, ensure_ascii=False)
+                        continue
                     payload = response.info["coder_result"]
                     success, error = payload["success"], payload["error"]
+                    if (task.auto_verify and not success and "run_tests" in task.required_tools
+                            and not self.session.handoff and not self.session.exhausted and not self.session.cancelled
+                            and self.runtime.workspace.exists(task.test_path)
+                            and (self.session.tests is None or self.session.test_fingerprint is None)):
+                        evidence = self.code_tools.run_tests(task.test_path)
+                        success, error = self.session.check(task.required_tools, test_path=task.test_path)
+                        ep = self.runtime.memory.start_episode("Verify the current deliverable", task.task_id, task.parent_id)
+                        ep.log_action("run_tests", {"path": task.test_path}, evidence["ok"], evidence.get("summary", ""))
+                        self.runtime.memory.finish_episode(ep, success, evidence.get("summary"), error)
                     if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
                         break
                     prompt = json.dumps({
@@ -272,17 +302,21 @@ class CoderAgent(MasAgent):
             try:
                 current = snapshot(self.runtime)
                 artifacts = []
+                manifest = {}
                 for path, metadata in current.items():
-                    if initial.get(path) == metadata:
-                        continue
                     try:
                         code_path(self.runtime, path)
                     except ValueError:
                         continue
-                    artifacts.append({"agent_id": "coder", "task_id": task.task_id,
+                    if success and task.auto_verify:
+                        manifest[path] = metadata
+                    if initial.get(path) == metadata:
+                        continue
+                    artifacts.append({"agent_id": self.runtime.agent_id, "task_id": task.task_id,
                                       "path": path, **metadata})
             except Exception as exc:
                 artifacts, success, error = [], False, redact(str(exc))
+                manifest = {}
             if self.session.cancelled:
                 success, error = False, "任务已取消"
             status = ("cancelled" if self.session.cancelled else
@@ -292,7 +326,8 @@ class CoderAgent(MasAgent):
             git = {a["tool"]: a["result"] for a in self.session.actions if a["tool"].startswith("git_")}
             result = CoderTaskResult(task.task_id, task.parent_id, success, status, self._summary, error,
                                      rounds, round(time.monotonic() - started, 3), artifacts,
-                                     self.session.tests, git, self.session.handoff)
+                                     self.session.tests, git, self.session.handoff, agent_id=self.runtime.agent_id,
+                                     workspace_files=manifest if success else {})
             JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl").append(redact(result.to_dict()))
             self.last_result, self._task = result, None
             return result
@@ -304,4 +339,4 @@ class CoderAgent(MasAgent):
 
 
 def build_coder(rt: AgentRuntime, model=None) -> CoderAgent:
-    return CoderAgent(rt, model=model)
+    return CoderAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), model=model)

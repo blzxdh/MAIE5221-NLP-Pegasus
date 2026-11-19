@@ -18,8 +18,9 @@ from contextlib import ExitStack, contextmanager
 from dotenv import load_dotenv
 
 
-def _build_system(approval_fn=None, *, backend: str = "docker"):
+def _build_system(approval_fn=None, *, backend: str = "docker", settings=None, data_root=None, model=None):
     from .agents import BUILDERS
+    from .config import load_settings
     from .core import AgentRuntime
     from .llm import create_model
     from .orchestration.planner import build_workforce
@@ -27,23 +28,38 @@ def _build_system(approval_fn=None, *, backend: str = "docker"):
     # 构建中途失败时也清理已经创建的容器；先确认执行环境，再调用模型。
     with ExitStack() as cleanup:
         runtimes = {}
-        for aid in BUILDERS:
-            runtime = AgentRuntime(aid, approval_fn=approval_fn, backend=backend)
+        options = {}
+        planners = []
+        worker_kinds = dict.fromkeys(BUILDERS)
+        if settings is not None:
+            planners = [aid for aid, cfg in settings.agents.items() if cfg.kind == "planner"]
+            worker_kinds = {aid: cfg.kind for aid, cfg in settings.agents.items() if cfg.kind != "planner"}
+            if len(planners) != 1 or not worker_kinds:
+                raise ValueError("团队需要一个协调者和至少一个执行角色")
+            options["settings"] = settings
+        if data_root is not None:
+            options["data_root"] = data_root
+            if not planners:
+                planners = ["planner"]
+                options["settings"] = settings or load_settings()
+        for aid in [*worker_kinds, *planners]:
+            runtime = AgentRuntime(aid, approval_fn=approval_fn, backend=backend, **options)
             cleanup.callback(runtime.close)
             runtimes[aid] = runtime
             if runtime.config.needs_sandbox:
                 _ = runtime.executor
-        model = create_model()
-        workers = {aid: build(runtimes[aid], model=model) for aid, build in BUILDERS.items()}
-        workforce = build_workforce(workers, model=model)
+        model = model or create_model()
+        workers = {aid: BUILDERS[kind or aid](runtimes[aid], model=model) for aid, kind in worker_kinds.items()}
+        wf_options = {"planner_runtime": runtimes[planners[0]]} if planners else {}
+        workforce = build_workforce(workers, model=model, **wf_options)
         # 成功后由 _managed_system 接管生命周期。
         cleanup.pop_all()
         return workers, workforce
 
 
 @contextmanager
-def _managed_system(approval_fn=None, *, backend: str = "docker"):
-    workers, workforce = _build_system(approval_fn, backend=backend)
+def _managed_system(approval_fn=None, *, backend: str = "docker", **options):
+    workers, workforce = _build_system(approval_fn, backend=backend, **options)
     with ExitStack() as cleanup:
         for worker in workers.values():
             cleanup.callback(worker.runtime.close)
@@ -67,10 +83,12 @@ def cmd_run(args) -> None:
 
 
 def cmd_chat(args) -> None:
+    from .config import load_settings
     from .orchestration.chat import ChatRouter, chat_loop
     from .orchestration.hitl import console_approval
 
-    with _managed_system(console_approval, backend=args.backend) as (workers, wf):
+    options = {"settings": load_settings(args.team)} if args.team else {}
+    with _managed_system(console_approval, backend=args.backend, **options) as (workers, wf):
         chat_loop(ChatRouter(workers, wf))
 
 
@@ -131,11 +149,13 @@ def cmd_coder(args) -> None:
 
 
 def main() -> None:
+    from pathlib import Path
     load_dotenv()
     p = argparse.ArgumentParser(prog="mas")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("stats").set_defaults(fn=cmd_stats)
     ch = sub.add_parser("chat", help="交互模式：@agent 私聊，不带 @ 为群聊")
+    ch.add_argument("--team", type=Path, help="从 YAML 加载团队角色及工具配置")
     ch.set_defaults(fn=cmd_chat)
     r = sub.add_parser("run")
     r.add_argument("task")

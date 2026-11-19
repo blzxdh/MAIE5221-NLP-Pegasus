@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import json
+
 from ..sandbox.policy import Action
 
 
@@ -26,9 +28,31 @@ def console_approval(action: Action) -> bool:
     return ans.strip().lower() in {"y", "yes"}
 
 
-def needs_clarification(task: str) -> str | None:
-    """判断任务是否有歧义；有则返回要问人类的问题，否则返回 None。
+def needs_clarification(task: str, model=None) -> str | None:
+    """Only stop before execution when one missing decision changes the result."""
+    if model is None:
+        return None
+    from camel.agents import ChatAgent
+    from camel.types import ModelType
 
-    TODO(B, 第 3 周)：用 LLM 判断（缺少关键参数、多种理解等），并在报告中给出触发示例
-    """
-    return None
+    if getattr(model, "model_type", None) == ModelType.STUB:
+        return None
+    agent = ChatAgent(system_message=(
+        'Check the user request for missing information that materially changes the deliverable. '
+        'Ask one concise question in the user language, combining related inputs if needed. '
+        'For a proposed personal allocation, missing investment horizon, risk tolerance, or objective can be material. '
+        'For ordinary implementation and editorial choices, choose reasonable defaults. '
+        'If a human clarification in this message already supplies the missing inputs, proceed. '
+        'Tool approvals happen separately. Return only JSON: {"question": null} or {"question":"..."}.'
+    ), model=model, max_iteration=1)
+    response = agent.step(task)
+    raw = response.msgs[0].content.strip() if response.msgs else ""
+    if raw.startswith("```json\n") and raw.endswith("```"):
+        raw = raw[8:-3].strip()
+    answer = json.loads(raw)
+    if not isinstance(answer, dict) or set(answer) != {"question"}:
+        raise ValueError("澄清结果格式无效")
+    question = answer["question"]
+    if question is not None and (not isinstance(question, str) or not question.strip() or len(question) > 800):
+        raise ValueError("澄清问题无效")
+    return question.strip() if question is not None else None
