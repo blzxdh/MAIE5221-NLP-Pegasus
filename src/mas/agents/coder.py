@@ -273,6 +273,7 @@ class CoderAgent(MasAgent):
             started, rounds, success, error = time.monotonic(), 0, False, None
             fatal_error = False
             initial = {}
+            task_log = JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl")
             try:
                 initial = snapshot(self.runtime)
                 for path, content in task.inputs.items():
@@ -294,6 +295,13 @@ class CoderAgent(MasAgent):
                 }, ensure_ascii=False)
                 verify_deliverable = task.required_artifact_suffixes or task.require_code_changes
                 before_delivery = snapshot(self.runtime) if verify_deliverable else {}
+                if task.require_code_changes:
+                    # A retry should be measured against the last accepted delivery.
+                    # Partial files from a failed attempt can still become the new revision.
+                    for row in reversed(task_log.read_all()):
+                        if row.get("success") and row.get("workspace_files"):
+                            before_delivery = row["workspace_files"]
+                            break
                 for rounds in range(1, max_rounds + 1):
                     if self.session.cancelled:
                         error = "任务已取消"
@@ -339,7 +347,12 @@ class CoderAgent(MasAgent):
                     if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
                         break
                     prompt = json.dumps({
-                        "instruction": "验收尚未通过；根据真实反馈修复，不必重复已成功的操作。",
+                        "instruction": "验收尚未通过。先定位下方真实失败，再做最小修复。"
+                                       "如果新测试中的预期值有矛盾，请按实际测试数据重新计算，保留覆盖范围。"
+                                       "修改后重跑测试，原文件未变时不要反复运行同一失败用例。",
+                        "description": task.description,
+                        "required_artifact_suffixes": task.required_artifact_suffixes,
+                        "require_new_code_and_tests": task.require_code_changes,
                         "error": error, "tests": self.session.tests,
                         "remaining_rounds": max_rounds - rounds,
                         "required_tools": task.required_tools,
@@ -378,7 +391,7 @@ class CoderAgent(MasAgent):
                                      rounds, round(time.monotonic() - started, 3), artifacts,
                                      self.session.tests, git, self.session.handoff, agent_id=self.runtime.agent_id,
                                      workspace_files=manifest if success else {})
-            JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl").append(redact(result.to_dict()))
+            task_log.append(redact(result.to_dict()))
             self.last_result, self._task = result, None
             return result
 
@@ -389,4 +402,5 @@ class CoderAgent(MasAgent):
 
 
 def build_coder(rt: AgentRuntime, model=None) -> CoderAgent:
-    return CoderAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), model=model)
+    budget = {"max_actions": 64, "max_test_runs": 6} if rt.config.require_code_changes else {}
+    return CoderAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), model=model, **budget)

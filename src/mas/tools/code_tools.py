@@ -102,8 +102,9 @@ class CodeTools(MasToolkit):
             if any(p.startswith(".") for p in full.relative_to(self.rt.workspace.root).parts):
                 raise ValueError("测试路径不能指向内部目录")
             before = fingerprint(snapshot(self.rt))
-            if (self.session.reuse_tests and self.session.test_fingerprint == before
-                    and self.session.tests and self.session.tests.get("test_path") == rel):
+            if (self.session.reuse_tests and self.session.last_test_fingerprint == before
+                    and self.session.tests and self.session.tests.get("test_path") == rel
+                    and not self.session.tests.get("timed_out")):
                 return {**self.session.tests, "reused": True}
             if self.session.test_runs >= self.session.max_test_runs:
                 self.session.exhausted = True
