@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from hashlib import sha256
 
 from camel.societies.workforce import Workforce
@@ -93,9 +94,15 @@ class TaskAwareWorker(SingleAgentWorker):
             notes = dependency_notes(dependencies)
             if task.parent and task.parent.content:
                 notes.insert(0, f"Current group goal and context:\n{task.parent.content[-3200:]}")
+            formats = tuple(agent.runtime.config.artifact_formats)
+            if ".html" in formats and re.search(r"\bHTML\b", task.content, re.IGNORECASE):
+                formats = (".html",)
+            else:
+                formats = tuple(ext for ext in formats if ext != ".html") or formats
             request = CoderTask(task.content, task_id=task.id, parent_id=task.parent.id if task.parent else None,
                                 inputs=inputs, context=notes, auto_verify=True,
-                                required_tools=tuple(agent.runtime.config.required_tools))
+                                required_tools=tuple(agent.runtime.config.required_tools),
+                                required_artifact_suffixes=formats)
             result = await agent.aexecute_task(request)
             payload = result.to_dict()
             manifest = payload.pop("workspace_files")

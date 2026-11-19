@@ -49,6 +49,7 @@ class AgentConfig:
     kind: str | None = None
     prompt: str = ""
     required_tools: list[str] = field(default_factory=lambda: ["run_tests"])
+    artifact_formats: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         self.kind = self.kind or self.agent_id
@@ -56,6 +57,8 @@ class AgentConfig:
             raise ValueError(f"无效的 agent_id：{self.agent_id}")
         if self.kind not in AGENT_IDS:
             raise ValueError(f"未知的角色实现：{self.kind}")
+        if set(self.artifact_formats) - {".md", ".txt", ".html"}:
+            raise ValueError("artifact_formats 只接受 .md、.txt、.html")
 
 
 @dataclass

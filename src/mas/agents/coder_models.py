@@ -20,13 +20,17 @@ class CoderTask:
     inputs: dict[str, str] = field(default_factory=dict)
     context: list[str] = field(default_factory=list)
     auto_verify: bool = False
+    required_artifact_suffixes: tuple[str, ...] = ()
 
     def __post_init__(self):
         self.required_tools = tuple(self.required_tools)
+        self.required_artifact_suffixes = tuple(self.required_artifact_suffixes)
         if not self.description.strip() or not self.task_id.strip():
             raise ValueError("任务描述与 task_id 不能为空")
         if not self.required_tools or set(self.required_tools) - ACCEPTANCE_TOOLS:
             raise ValueError("required_tools 必须是受支持的非空验收操作列表")
+        if set(self.required_artifact_suffixes) - {".md", ".txt", ".html"}:
+            raise ValueError("不支持的交付格式")
 
 
 @dataclass

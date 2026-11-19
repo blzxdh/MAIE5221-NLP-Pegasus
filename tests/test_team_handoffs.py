@@ -9,6 +9,7 @@ from camel.tasks import Task
 from camel.tasks.task import TaskState
 
 from mas.agents.coder import CoderAgent
+from mas.agents.coder_models import CoderTask
 from mas.config import load_settings
 from mas.core import AgentRuntime
 from mas.orchestration.chat import ChatRouter
@@ -58,6 +59,15 @@ def test_search_dependencies_keep_urls_and_drop_raw_bodies():
     notes = dependency_notes([Task(id="source", content="Research", result=json.dumps(content))])
     assert "https://example.org/evidence" in notes[0] and "Verified claim" in notes[0]
     assert "Huge page" not in notes[0] and len(notes[0]) < 7000
+
+
+def test_build_script_without_the_requested_html_is_incomplete(tmp_path):
+    with AgentRuntime("coder", data_root=tmp_path, backend="local") as runtime:
+        model = ScriptedCoderModel([("write_code", {"path": "build.py", "code": "print('build')"}), None])
+        agent = CoderAgent(runtime, model=model, auto_reflect=False)
+        result = agent.execute_task(CoderTask("Deliver a slide deck", required_tools=("write_code",),
+                                              required_artifact_suffixes=(".html",)), max_rounds=1)
+        assert not result.success and ".html" in result.error
 
 
 def test_clarification_resumes_same_group_task(tmp_path):

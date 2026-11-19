@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import PurePath
 import threading
 import time
 import uuid
@@ -42,6 +43,20 @@ _LOCK_GUARD = threading.Lock()
 
 class _CoderStopped(Exception):
     """在 CAMEL 下一次模型调用前结束当前回合。"""
+
+
+def _has_deliverable(runtime, before, suffixes):
+    for path, metadata in snapshot(runtime).items():
+        suffix = PurePath(path).suffix.lower()
+        if suffix not in suffixes or metadata == before.get(path) or metadata["size"] > 1_000_000:
+            continue
+        full, _ = code_path(runtime, path)
+        text = full.read_text(encoding="utf-8", errors="replace").strip()
+        if suffix == ".html" and not ("<html" in text.lower() and "</html>" in text.lower()):
+            continue
+        if text:
+            return True
+    return False
 
 
 def _workspace_lock(rt):
@@ -253,9 +268,12 @@ class CoderAgent(MasAgent):
                     "required_tools": task.required_tools, "test_path": task.test_path,
                     "context_data": task.context,
                     "input_files": list(task.inputs),
+                    "required_artifact_suffixes": task.required_artifact_suffixes,
                     "execution_notes": "Build the smallest working deliverable. Use the supplied files. "
-                    "Keep each write small and write all output before final tests under the requested test path.",
+                    "Keep each write small. Save the final requested artifact on disk; generator sources alone do not count. "
+                    "Write all output before final tests under the requested test path.",
                 }, ensure_ascii=False)
+                before_delivery = snapshot(self.runtime) if task.required_artifact_suffixes else {}
                 for rounds in range(1, max_rounds + 1):
                     if self.session.cancelled:
                         error = "任务已取消"
@@ -272,6 +290,7 @@ class CoderAgent(MasAgent):
                         prompt = json.dumps({
                             "description": task.description, "context_data": task.context,
                             "required_tools": task.required_tools, "test_path": task.test_path,
+                            "required_artifact_suffixes": task.required_artifact_suffixes,
                             "instruction": "恢复暂时失败的任务。检查已写的文件，继续完成剩余工作。"
                                            "不要重写已完成文件。把很长的文件分成更小的工具调用。",
                         }, ensure_ascii=False)
@@ -288,6 +307,10 @@ class CoderAgent(MasAgent):
                         ep = self.runtime.memory.start_episode("Verify the current deliverable", task.task_id, task.parent_id)
                         ep.log_action("run_tests", {"path": task.test_path}, evidence["ok"], evidence.get("summary", ""))
                         self.runtime.memory.finish_episode(ep, success, evidence.get("summary"), error)
+                    if (success and task.required_artifact_suffixes and not _has_deliverable(
+                            self.runtime, before_delivery, task.required_artifact_suffixes)):
+                        success = False
+                        error = f"缺少新生成或更新的交付文件（{', '.join(task.required_artifact_suffixes)}）"
                     if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
                         break
                     prompt = json.dumps({
