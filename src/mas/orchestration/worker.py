@@ -11,7 +11,7 @@ from ..core.task_context import TaskIdentity, worker_task
 
 class TaskAwareWorker(SingleAgentWorker):
     async def _process_task(self, task, dependencies, stream_callback=None):
-        identity = TaskIdentity(task.id, task.parent.id if task.parent else None)
+        identity = TaskIdentity(task.id, task.parent.id if task.parent else None, task.content)
         token = worker_task.set(identity)
         try:
             return await super()._process_task(task, dependencies, stream_callback)

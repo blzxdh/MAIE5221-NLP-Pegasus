@@ -28,9 +28,14 @@ def create_model(provider: str | None = None, temperature: float = 0.2, *,
 
     cfg = {"temperature": temperature}
     if provider == "deepseek":
+        model = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
+        # DeepSeek thinking mode requires replaying reasoning_content across
+        # tool turns. Use non-thinking mode for the existing CAMEL tool loop.
+        if model in {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}:
+            cfg = {"extra_body": {"thinking": {"type": "disabled"}}}
         return ModelFactory.create(
             model_platform=ModelPlatformType.DEEPSEEK,
-            model_type=os.getenv("DEEPSEEK_MODEL", ModelType.DEEPSEEK_CHAT.value),
+            model_type=model,
             model_config_dict=cfg,
             api_key=os.getenv("DEEPSEEK_API_KEY"),
             timeout=timeout, max_retries=max_retries,

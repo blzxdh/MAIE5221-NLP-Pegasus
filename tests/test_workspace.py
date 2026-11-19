@@ -10,7 +10,10 @@ def test_read_write_inside(tmp_path):
     assert ws.list_dir(".") == ["notes/"]
 
 
-@pytest.mark.parametrize("bad", ["../coder/secret.txt", "a/../../x.txt", "/etc/passwd"])
+@pytest.mark.parametrize("bad", [
+    "../coder/secret.txt", "a/../../x.txt", "/etc/passwd",
+    "C:/Windows/tmp", r"C:\Windows\tmp", r"C:tmp", r"\tmp", r"\\host\share\tmp",
+])
 def test_escape_blocked(tmp_path, bad):
     ws = Workspace("filer", tmp_path)
     with pytest.raises(SandboxViolation):

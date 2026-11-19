@@ -9,6 +9,7 @@ from dataclasses import dataclass
 class TaskIdentity:
     task_id: str
     parent_id: str | None
+    content: str | None = None
 
 
 worker_task: ContextVar[TaskIdentity | None] = ContextVar("mas_worker_task", default=None)

@@ -3,9 +3,10 @@
 负责人：C    类别：[改CAMEL]
 参考：CAMEL camel/toolkits/file_toolkit.py 的 FileToolkit
       （read_file / write_to_file / edit_file / glob_files / grep_files / search_files / _create_backup）
-我们的改动：去掉 docx / pdf 等格式（课程禁止）；新增 delete_file 且必须经过审批；
+我们的改动：去掉 docx / pdf 等格式（课程禁止）；新增 delete_file / make_dir / delete_dir 且删除必须经过审批；
             所有路径都经过 Workspace.resolve()；覆盖 / 编辑 / 删除前把旧版本备份到 .backup/；
-            读文件默认截断到 4000 字符；写文件走临时文件 + 原子替换；.backup/ 只读
+            读文件默认截断到 4000 字符；写文件走临时文件 + 原子替换；.backup/ 只读；
+            list_files 支持 recursive 递归列出
 """
 from __future__ import annotations
 
@@ -30,7 +31,8 @@ DEFAULT_READ_CHARS = 4000
 
 
 class DocFileTools(MasToolkit):
-    TOOL_METHODS = ("read_file", "write_file", "edit_file", "delete_file", "list_files")
+    TOOL_METHODS = ("read_file", "write_file", "edit_file", "delete_file", "list_files",
+                    "make_dir", "delete_dir")
 
     def _check_suffix(self, path: str) -> None:
         if Path(path).suffix.lower() not in ALLOWED_DOC_SUFFIXES:
@@ -181,13 +183,27 @@ class DocFileTools(MasToolkit):
         except Exception as e:
             return self._err(e)
 
-    def list_files(self, path: str = ".") -> list[str]:
+    def list_files(self, path: str = ".", recursive: bool = False) -> list[str]:
         """列出目录内容；目录以 / 结尾，备份目录 .backup/ 不列出。
 
         Args:
             path: 相对于工作区的目录路径。
+            recursive: 为 True 时递归列出所有层级的文件和子目录。
         """
         try:
+            root = self.rt.workspace.resolve(path)
+            if recursive:
+                if not root.is_dir():
+                    return [f"ERROR: 不是目录：{path}"]
+                visible = []
+                for item in sorted(root.rglob("*")):
+                    if item.is_symlink():  # 不跟随工作区里的链接，避免越界
+                        continue
+                    relative = item.relative_to(self.rt.workspace.root)
+                    if BACKUP_DIR.casefold() in [part.casefold() for part in relative.parts]:
+                        continue
+                    visible.append(relative.as_posix() + ("/" if item.is_dir() else ""))
+                return visible
             entries = self.rt.workspace.list_dir(path)
             # Workspace.list_dir 在 Windows 上返回反斜杠，统一成正斜杠给模型看
             visible = []
@@ -198,3 +214,45 @@ class DocFileTools(MasToolkit):
             return visible
         except Exception as e:
             return [self._err(e)]
+
+    def make_dir(self, path: str) -> str:
+        """创建一个目录（可含多级父目录），用于整理工作区；.backup/ 下不允许创建。
+
+        Args:
+            path: 相对于工作区的目录路径，例如 notes/2026。
+        """
+        try:
+            self._check_not_backup(path)
+            target = self.rt.workspace.resolve(path)
+            if target.is_dir():
+                return f"目录已存在：{path}"
+            if target.exists():
+                return f"ERROR: 已存在同名文件，无法创建目录：{path}"
+            target.mkdir(parents=True)
+            return f"已创建目录 {path}"
+        except Exception as e:
+            return self._err(e)
+
+    def delete_dir(self, path: str) -> str:
+        """删除一个空目录（需要人类批准）；非空目录不会被删除，.backup/ 下不允许删除。
+
+        Args:
+            path: 相对于工作区的目录路径。
+        """
+        try:
+            self._check_not_backup(path)
+            target = self.rt.workspace.resolve(path)
+            if target == self.rt.workspace.root:
+                return "ERROR: 不能删除工作区根目录"
+            if not target.exists():
+                return f"ERROR: 目录不存在：{path}"
+            if not target.is_dir():
+                return f"ERROR: 不是目录：{path}"
+            if any(target.iterdir()):
+                return f"ERROR: 目录非空，只能删除空目录：{path}"
+            # 审批不通过时 Policy.check 抛 SandboxViolation，目录保持原样
+            self.rt.policy.check(Action(self.rt.agent_id, "file_delete", path))
+            target.rmdir()
+            return f"已删除目录 {path}"
+        except Exception as e:
+            return self._err(e)

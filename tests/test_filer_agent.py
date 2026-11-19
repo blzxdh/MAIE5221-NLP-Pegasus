@@ -52,6 +52,9 @@ def test_system_prompt_states_the_rules():
         ("已写入 notes/a.md", [tool_call("write_file")], True),
         ("已修改 notes/a.md", [tool_call("edit_file")], True),
         ("已删除 a.md", [tool_call("delete_file")], True),
+        ("已创建目录 notes/2026", [tool_call("make_dir")], True),
+        ("已删除目录 notes/2026", [tool_call("delete_dir")], True),
+        ("已创建目录 notes/2026", [tool_call("list_files", result=["notes/"])], False),
         ("文件已创建", [], False),                        # 只口头报成功，没有工具证据
         ("已创建 a.md", [tool_call("read_file")], False),  # 调了工具，但不是写操作
         ("完成。ERROR: 文件不存在：a.md", [tool_call("read_file")], False),
@@ -86,6 +89,33 @@ def test_filer_accepts_write_task_with_tool_call(filer):
         reply("已写入 notes/py313.md", [tool_call("write_file")]), None
     )
     assert ok is True and error is None
+
+
+def test_directory_only_task_does_not_require_a_file_mutation(filer):
+    filer._request_text = "删除 notes/empty 空目录，不要删除任何文件。"
+    ok, _, _ = filer.judge_success(reply("已删除空目录", [tool_call("delete_dir")]), None)
+    assert ok is True
+    ok, _, _ = filer.judge_success(reply("完成", [tool_call("list_files", result=[])]), None)
+    assert ok is False
+
+
+def test_worker_cannot_pass_a_file_write_with_only_mkdir(filer):
+    import asyncio
+
+    from camel.tasks import Task
+    from camel.tasks.task import TaskState
+    from mas.orchestration.worker import TaskAwareWorker
+    from scripts.smoke_coder import ScriptedCoderModel
+
+    model = ScriptedCoderModel([("make_dir", {"path": "archive"}), None])
+    agent = build_filer(filer.runtime, model=model)
+    agent.enforce_worker_result = True
+    worker = TaskAwareWorker("filer", agent, use_agent_pool=False)
+    task = Task(id="write-report", content="创建 archive 目录，并把指定内容写入该目录中的 report.md。")
+    assert asyncio.run(worker._process_task(task, [])) == TaskState.FAILED
+    assert filer.runtime.workspace.resolve("archive").is_dir()
+    assert not filer.runtime.workspace.exists("archive/report.md")
+    assert filer.runtime.memory.list_episodes()[-1].success is False
 
 
 def test_filer_read_only_task_without_evidence_is_unverified(filer):
