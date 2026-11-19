@@ -10,7 +10,14 @@
 """
 from __future__ import annotations
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
 from ..sandbox.policy import Action
+
+
+class Clarification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str | None = Field(min_length=1, max_length=800)
 
 
 def human_tools() -> list:
@@ -26,9 +33,37 @@ def console_approval(action: Action) -> bool:
     return ans.strip().lower() in {"y", "yes"}
 
 
-def needs_clarification(task: str) -> str | None:
-    """判断任务是否有歧义；有则返回要问人类的问题，否则返回 None。
+def needs_clarification(task: str, model=None) -> str | None:
+    """Only stop before execution when one missing decision changes the result."""
+    if model is None:
+        return None
+    from camel.agents import ChatAgent
+    from camel.types import ModelType
 
-    TODO(B, 第 3 周)：用 LLM 判断（缺少关键参数、多种理解等），并在报告中给出触发示例
-    """
-    return None
+    if getattr(model, "model_type", None) == ModelType.STUB:
+        return None
+    agent = ChatAgent(system_message=(
+        'Check the user request for missing information that materially changes the deliverable. '
+        'Ask one concise question in the user language, combining related inputs if needed. '
+        'For a proposed personal allocation, missing investment horizon, risk tolerance, or objective can be material. '
+        'For ordinary implementation and editorial choices, choose reasonable defaults. '
+        'When the requester delegates a decision to the team, do not ask about that decision. '
+        'In a follow-up that refers to an earlier deliverable, the team still has that deliverable. '
+        'If a human clarification in this message already supplies the missing inputs, proceed. '
+        'Tool approvals happen separately. Return only JSON: {"question": null} or {"question":"..."}.'
+    ), model=model, max_iteration=1)
+    for attempt in range(2):
+        response = agent.step(task, response_format=Clarification)
+        message = response.msgs[0] if response.msgs else None
+        parsed = getattr(message, "parsed", None)
+        raw = message.content.strip() if message else ""
+        if raw.startswith("```json\n") and raw.endswith("```"):
+            raw = raw[8:-3].strip()
+        try:
+            value = parsed if isinstance(parsed, Clarification) else Clarification.model_validate_json(raw)
+        except ValidationError:
+            if attempt == 1:
+                raise ValueError("澄清结果格式无效") from None
+            agent.reset()
+        else:
+            return value.question.strip() if value.question else None

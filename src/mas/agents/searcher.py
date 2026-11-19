@@ -22,6 +22,7 @@ from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..core.task_context import worker_task
 from ..llm import create_model
+from ..tools.deepseek_search import DeepSeekRetrieval
 from ..tools.search_tools import SearchTools
 from ..tools.search_sandbox import SandboxSearchBackend
 
@@ -195,11 +196,14 @@ class SearcherAgent(MasAgent):
         self.history = HistoryStore(runtime.workspace.root / "memory")
         self.search_backend = SandboxSearchBackend(runtime, history=self.history)
         self.search_tools = SearchTools(runtime, backend=self.search_backend)
+        retriever = self.search_backend
+        if runtime.settings.sandbox.get("retrieval_provider") == "deepseek":
+            retriever = DeepSeekRetrieval(retriever)
         self._research_agent = research_agent if research_agent is not None else ResearchAgent(
             # Default research owns per-call clients; do not borrow MasAgent's
             # backend across the research loop's separate asyncio.run calls.
             model=CamelResearchModel(backend=model),
-            retriever=self.search_backend, history=self.history)
+            retriever=retriever, history=self.history)
         self._run_lock = _runtime_lock(runtime)
         self.last_result = None
         super().__init__(runtime, system_message, tools=self.search_tools.get_tools(),
@@ -232,6 +236,11 @@ class SearcherAgent(MasAgent):
                     except ValueError as exc:
                         result = failure_result(task, "INVALID_REQUEST", str(exc))
                     else:
+                        role = self.runtime.config.prompt.strip()
+                        if role:
+                            context = research_task.get("context", "")
+                            research_task = {**research_task,
+                                             "context": f"Role: {role[:700]}\n{context}"[:10000]}
                         result = self._research_agent.run(research_task)
                 if not _valid_result(result):
                     result = failure_result(task, "INVALID_RESEARCH_RESULT", "Research returned an invalid response.")
@@ -293,4 +302,4 @@ class SearcherAgent(MasAgent):
 
 
 def build_searcher(rt: AgentRuntime, model=None, *, research_agent=None) -> SearcherAgent:
-    return SearcherAgent(rt, model=model, research_agent=research_agent)
+    return SearcherAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), model=model, research_agent=research_agent)

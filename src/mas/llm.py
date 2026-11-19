@@ -32,7 +32,7 @@ def create_model(provider: str | None = None, temperature: float = 0.2, *,
         # DeepSeek thinking mode requires replaying reasoning_content across
         # tool turns. Use non-thinking mode for the existing CAMEL tool loop.
         if model in {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}:
-            cfg = {"extra_body": {"thinking": {"type": "disabled"}}}
+            cfg = {"max_tokens": 8192, "extra_body": {"thinking": {"type": "disabled"}}}
         return ModelFactory.create(
             model_platform=ModelPlatformType.DEEPSEEK,
             model_type=model,

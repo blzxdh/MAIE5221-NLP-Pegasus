@@ -119,4 +119,4 @@ class FilerAgent(MasAgent):
 
 
 def build_filer(rt: AgentRuntime, model=None) -> MasAgent:
-    return FilerAgent(rt, SYSTEM, tools=DocFileTools(rt).get_tools(), model=model)
+    return FilerAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), tools=DocFileTools(rt).get_tools(), model=model)

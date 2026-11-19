@@ -29,6 +29,7 @@ class AgentRuntime:
         base = Path(data_root).resolve() if data_root else data_dir()
 
         self.workspace = Workspace(agent_id, workspace_dir(base))
+        self.imported_artifacts: dict[str, str] = {}
         self.memory = MemoryManager(agent_id, memory_dir(base))
         sb = self.settings.sandbox
         self.policy = Policy(
@@ -45,9 +46,10 @@ class AgentRuntime:
         if not self.config.needs_sandbox:
             raise RuntimeError(f"{self.agent_id} 不需要执行环境（needs_sandbox=false）")
         if self._executor is None:
+            images = self.settings.sandbox
+            image = images.get(f"{self.agent_id}_image") or images.get(f"{self.config.kind}_image")
             self._executor = make_executor(self.workspace, self.policy, backend=self.backend,
-                                           image=self.settings.sandbox.get(f"{self.agent_id}_image",
-                                               self.settings.sandbox.get("image", "maie5221-mas-sandbox:latest")))
+                                           image=image or images.get("image", "maie5221-mas-sandbox:latest"))
         return self._executor
 
     def __repr__(self) -> str:

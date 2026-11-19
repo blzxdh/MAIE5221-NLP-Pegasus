@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,20 @@ class AgentConfig:
     network: bool = False
     needs_sandbox: bool = True
     secrets: list[str] = field(default_factory=list)
+    kind: str | None = None
+    prompt: str = ""
+    required_tools: list[str] = field(default_factory=lambda: ["run_tests"])
+    artifact_formats: list[str] = field(default_factory=list)
+    require_code_changes: bool = False
+
+    def __post_init__(self):
+        self.kind = self.kind or self.agent_id
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", self.agent_id):
+            raise ValueError(f"无效的 agent_id：{self.agent_id}")
+        if self.kind not in AGENT_IDS:
+            raise ValueError(f"未知的角色实现：{self.kind}")
+        if set(self.artifact_formats) - {".md", ".txt", ".html"}:
+            raise ValueError("artifact_formats 只接受 .md、.txt、.html")
 
 
 @dataclass
@@ -59,7 +74,4 @@ def load_settings(path: Path = CONFIG_PATH) -> Settings:
     agents = {
         aid: AgentConfig(agent_id=aid, **cfg) for aid, cfg in raw["agents"].items()
     }
-    unknown = set(agents) - set(AGENT_IDS)
-    if unknown:
-        raise ValueError(f"未知 agent_id：{unknown}，请同步修改 config.AGENT_IDS")
     return Settings(agents=agents, sandbox=raw.get("sandbox", {}), memory=raw.get("memory", {}))

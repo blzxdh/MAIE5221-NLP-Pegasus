@@ -5,7 +5,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 
 ACCEPTANCE_TOOLS = frozenset({"run_tests", "run_code", "git_init", "git_status", "git_log",
-                              "git_commit", "git_push", "git_remote", "git_clone"})
+                              "git_commit", "git_push", "git_remote", "git_clone", "write_code", "read_code"})
 
 
 @dataclass
@@ -19,13 +19,22 @@ class CoderTask:
     test_path: str = "tests"  # 仅在 required_tools 包含 run_tests 时作为验收目标。
     inputs: dict[str, str] = field(default_factory=dict)
     context: list[str] = field(default_factory=list)
+    auto_verify: bool = False
+    required_artifact_suffixes: tuple[str, ...] = ()
+    require_code_changes: bool = False
 
     def __post_init__(self):
         self.required_tools = tuple(self.required_tools)
+        self.required_artifact_suffixes = tuple(self.required_artifact_suffixes)
         if not self.description.strip() or not self.task_id.strip():
             raise ValueError("任务描述与 task_id 不能为空")
-        if not self.required_tools or set(self.required_tools) - ACCEPTANCE_TOOLS:
+        if (not self.required_tools and not self.required_artifact_suffixes
+                or set(self.required_tools) - ACCEPTANCE_TOOLS):
             raise ValueError("required_tools 必须是受支持的非空验收操作列表")
+        if set(self.required_artifact_suffixes) - {".md", ".txt", ".html"}:
+            raise ValueError("不支持的交付格式")
+        if self.require_code_changes and "run_tests" not in self.required_tools:
+            raise ValueError("代码变更验收要求 run_tests")
 
 
 @dataclass
@@ -45,6 +54,7 @@ class CoderTaskResult:
     git: dict = field(default_factory=dict)
     handoff: dict | None = None
     agent_id: str = "coder"
+    workspace_files: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return asdict(self)

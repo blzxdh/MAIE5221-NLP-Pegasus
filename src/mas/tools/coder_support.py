@@ -12,8 +12,13 @@ from typing import Callable
 from ..core.runtime import AgentRuntime
 
 INTERNAL_DIRS = {".git", ".mas", "__pycache__", ".pytest_cache", ".venv", "venv"}
-TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".ini", ".cfg", ".json", ".yaml", ".yml"}
+TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".ini", ".cfg", ".json", ".yaml", ".yml",
+                 ".html", ".css", ".js"}
 SECRET_KEYS = ("GITHUB_TOKEN", "DEEPSEEK_API_KEY", "HKGAI_API_KEY", "GITHUB_ACCESS_TOKEN")
+
+
+def is_internal_part(name: str) -> bool:
+    return name in INTERNAL_DIRS or name.startswith((".venv_", ".venv-", "venv_", "venv-"))
 
 
 def execution_result(result) -> dict:
@@ -42,10 +47,10 @@ def redact(value):
 def code_path(rt: AgentRuntime, path: str) -> tuple[Path, str]:
     full = rt.workspace.resolve(path)
     relative = full.relative_to(rt.workspace.root)
-    if any(p in INTERNAL_DIRS or p.startswith(".env") for p in relative.parts):
+    if any(is_internal_part(p) or p.startswith(".env") for p in relative.parts):
         raise ValueError("不能通过代码工具访问内部目录或 .env 文件")
     if full.suffix.lower() not in TEXT_SUFFIXES and full.name != ".gitignore":
-        raise ValueError("仅支持 Python 源码、文本项目配置及 .md / .txt 文档")
+        raise ValueError("仅支持 Python、网页源码、文本项目配置及 .md / .txt 文档")
     return full, relative.as_posix()
 
 
@@ -53,7 +58,7 @@ def snapshot(rt: AgentRuntime) -> dict[str, dict]:
     """按内容识别验证后的修改，包括通过 shell 改写的文件；不遍历内部目录。"""
     files, total = {}, 0
     for directory, dirs, names in os.walk(rt.workspace.root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in INTERNAL_DIRS)
+        dirs[:] = sorted(d for d in dirs if not is_internal_part(d))
         for name in sorted(names):
             path = Path(directory) / name
             rel = path.relative_to(rt.workspace.root).as_posix()
@@ -92,6 +97,8 @@ class CoderSession:
         self.actions: list[dict] = []
         self.tests: dict | None = None
         self.test_fingerprint: str | None = None
+        self.last_test_fingerprint: str | None = None
+        self.reuse_tests = False
         self.test_runs = 0
         self.exhausted = False
         self.handoff: dict | None = None

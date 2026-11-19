@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import PurePath
 import threading
 import time
 import uuid
@@ -12,6 +13,7 @@ from camel.messages import BaseMessage
 from camel.responses import ChatAgentResponse
 from camel.societies.workforce.utils import TaskResult
 from camel.toolkits import FunctionTool
+from openai import APIConnectionError, APITimeoutError
 
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
@@ -19,7 +21,7 @@ from ..core.task_context import worker_task
 from ..memory.store import JsonlStore
 from ..results import ToolResult
 from ..tools.code_tools import CodeTools
-from ..tools.coder_support import CoderSession, code_path, redact, snapshot
+from ..tools.coder_support import CoderSession, code_path, fingerprint, redact, snapshot
 from ..tools.git_tools import GitTools
 from .coder_models import CoderTask, CoderTaskResult
 
@@ -41,6 +43,34 @@ _LOCK_GUARD = threading.Lock()
 
 class _CoderStopped(Exception):
     """在 CAMEL 下一次模型调用前结束当前回合。"""
+
+
+def _has_deliverable(runtime, before, suffixes):
+    for path, metadata in snapshot(runtime).items():
+        suffix = PurePath(path).suffix.lower()
+        if suffix not in suffixes or metadata == before.get(path) or metadata["size"] > 1_000_000:
+            continue
+        full, _ = code_path(runtime, path)
+        text = full.read_text(encoding="utf-8", errors="replace").strip()
+        if suffix == ".html" and not ("<html" in text.lower() and "</html>" in text.lower()):
+            continue
+        if text:
+            return True
+    return False
+
+
+def _has_feature_changes(runtime, before, test_path):
+    tests = PurePath(test_path)
+    source_changed = tests_changed = False
+    for name, metadata in snapshot(runtime).items():
+        path = PurePath(name)
+        if metadata == before.get(name) or not metadata["size"]:
+            continue
+        if path.is_relative_to(tests):
+            tests_changed |= path.suffix == ".py" and path.name.startswith("test_")
+        elif path.suffix in {".py", ".html", ".css", ".js"}:
+            source_changed = True
+    return source_changed and tests_changed
 
 
 def _workspace_lock(rt):
@@ -111,6 +141,10 @@ class CoderAgent(MasAgent):
         self._summary = redact(response.msgs[0].content[:6000] if response and response.msgs else "")
         if exc is not None:
             return False, self._summary, redact(f"{type(exc).__name__}: {exc}")
+        if self._task and self._task.required_artifact_suffixes and not self._task.required_tools:
+            # execute_task checks the actual output files at each round boundary.
+            ready = not (self.session.cancelled or self.session.handoff or self.session.exhausted)
+            return ready, self._summary, None if ready else "任务仍在等待输入或已用完执行预算"
         try:
             # 未提供结构化验收条件时按代码任务处理，不能仅凭 read/status 成功就完成。
             success, error = self.session.check(
@@ -228,38 +262,97 @@ class CoderAgent(MasAgent):
                 raise RuntimeError("不能在一个 CoderAgent 上嵌套任务")
             self.reset()
             self.session.reset()
+            self.session.reuse_tests = task.auto_verify
             if _cancel_event is not None:
                 self.session.cancel_event = _cancel_event
             self._summary = ""
             self.last_result = None
             self._task, self._in_task = task, True
             self.current_task_id = task.task_id
+            self.current_parent_id = task.parent_id
             started, rounds, success, error = time.monotonic(), 0, False, None
             fatal_error = False
             initial = {}
+            task_log = JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl")
             try:
                 initial = snapshot(self.runtime)
                 for path, content in task.inputs.items():
                     outcome = self.code_tools.write_code(path, content)
                     if not outcome["ok"]:
                         raise ValueError(outcome.get("error", "输入文件导入失败"))
+                    # Imported files are inputs and do not consume the worker's action budget.
+                    self.session.actions.clear()
                 prompt = json.dumps({
                     "task_id": task.task_id, "description": task.description,
                     "required_tools": task.required_tools, "test_path": task.test_path,
                     "context_data": task.context,
                     "input_files": list(task.inputs),
+                    "required_artifact_suffixes": task.required_artifact_suffixes,
+                    "require_new_code_and_tests": task.require_code_changes,
+                    "execution_notes": "Build the smallest working deliverable. Use the supplied files. "
+                    "Keep each write small. Save the final requested artifact on disk; generator sources alone do not count. "
+                    "Write all output before final tests under the requested test path.",
                 }, ensure_ascii=False)
+                verify_deliverable = task.required_artifact_suffixes or task.require_code_changes
+                before_delivery = snapshot(self.runtime) if verify_deliverable else {}
+                if task.require_code_changes:
+                    # A retry should be measured against the last accepted delivery.
+                    # Partial files from a failed attempt can still become the new revision.
+                    for row in reversed(task_log.read_all()):
+                        if row.get("success") and row.get("workspace_files"):
+                            before_delivery = row["workspace_files"]
+                            break
                 for rounds in range(1, max_rounds + 1):
                     if self.session.cancelled:
                         error = "任务已取消"
                         break
-                    response = self.step(prompt)
+                    try:
+                        response = self.step(prompt)
+                    except (APIConnectionError, APITimeoutError, json.JSONDecodeError) as exc:
+                        error = type(exc).__name__
+                        if self.session.cancelled or rounds == max_rounds:
+                            break
+                        # A malformed tool argument was never executed. Inspect files already
+                        # written, then retry with smaller, complete tool calls.
+                        self.reset()
+                        prompt = json.dumps({
+                            "description": task.description, "context_data": task.context,
+                            "required_tools": task.required_tools, "test_path": task.test_path,
+                            "required_artifact_suffixes": task.required_artifact_suffixes,
+                            "require_new_code_and_tests": task.require_code_changes,
+                            "instruction": "恢复暂时失败的任务。检查已写的文件，继续完成剩余工作。"
+                                           "不要重写已完成文件。把很长的文件分成更小的工具调用。",
+                        }, ensure_ascii=False)
+                        continue
                     payload = response.info["coder_result"]
                     success, error = payload["success"], payload["error"]
+                    if (task.auto_verify and not success and "run_tests" in task.required_tools
+                            and not self.session.handoff and not self.session.exhausted and not self.session.cancelled
+                            and self.runtime.workspace.exists(task.test_path)
+                            and (self.session.last_test_fingerprint != fingerprint(snapshot(self.runtime))
+                                 or bool(self.session.tests and self.session.tests.get("test_path") != task.test_path))):
+                        evidence = self.code_tools.run_tests(task.test_path)
+                        success, error = self.session.check(task.required_tools, test_path=task.test_path)
+                        ep = self.runtime.memory.start_episode("Verify the current deliverable", task.task_id, task.parent_id)
+                        ep.log_action("run_tests", {"path": task.test_path}, evidence["ok"], evidence.get("summary", ""))
+                        self.runtime.memory.finish_episode(ep, success, evidence.get("summary"), error)
+                    if (success and task.required_artifact_suffixes and not _has_deliverable(
+                            self.runtime, before_delivery, task.required_artifact_suffixes)):
+                        success = False
+                        error = f"缺少新生成或更新的交付文件（{', '.join(task.required_artifact_suffixes)}）"
+                    if success and task.require_code_changes and not _has_feature_changes(
+                            self.runtime, before_delivery, task.test_path):
+                        success = False
+                        error = "This task requires new or updated source and feature tests. Passing old tests alone is insufficient."
                     if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
                         break
                     prompt = json.dumps({
-                        "instruction": "验收尚未通过；根据真实反馈修复，不必重复已成功的操作。",
+                        "instruction": "验收尚未通过。先定位下方真实失败，再做最小修复。"
+                                       "如果新测试中的预期值有矛盾，请按实际测试数据重新计算，保留覆盖范围。"
+                                       "修改后重跑测试，原文件未变时不要反复运行同一失败用例。",
+                        "description": task.description,
+                        "required_artifact_suffixes": task.required_artifact_suffixes,
+                        "require_new_code_and_tests": task.require_code_changes,
                         "error": error, "tests": self.session.tests,
                         "remaining_rounds": max_rounds - rounds,
                         "required_tools": task.required_tools,
@@ -272,17 +365,21 @@ class CoderAgent(MasAgent):
             try:
                 current = snapshot(self.runtime)
                 artifacts = []
+                manifest = {}
                 for path, metadata in current.items():
-                    if initial.get(path) == metadata:
-                        continue
                     try:
                         code_path(self.runtime, path)
                     except ValueError:
                         continue
-                    artifacts.append({"agent_id": "coder", "task_id": task.task_id,
+                    if success and task.auto_verify:
+                        manifest[path] = metadata
+                    if initial.get(path) == metadata:
+                        continue
+                    artifacts.append({"agent_id": self.runtime.agent_id, "task_id": task.task_id,
                                       "path": path, **metadata})
             except Exception as exc:
                 artifacts, success, error = [], False, redact(str(exc))
+                manifest = {}
             if self.session.cancelled:
                 success, error = False, "任务已取消"
             status = ("cancelled" if self.session.cancelled else
@@ -292,8 +389,9 @@ class CoderAgent(MasAgent):
             git = {a["tool"]: a["result"] for a in self.session.actions if a["tool"].startswith("git_")}
             result = CoderTaskResult(task.task_id, task.parent_id, success, status, self._summary, error,
                                      rounds, round(time.monotonic() - started, 3), artifacts,
-                                     self.session.tests, git, self.session.handoff)
-            JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl").append(redact(result.to_dict()))
+                                     self.session.tests, git, self.session.handoff, agent_id=self.runtime.agent_id,
+                                     workspace_files=manifest if success else {})
+            task_log.append(redact(result.to_dict()))
             self.last_result, self._task = result, None
             return result
 
@@ -304,4 +402,5 @@ class CoderAgent(MasAgent):
 
 
 def build_coder(rt: AgentRuntime, model=None) -> CoderAgent:
-    return CoderAgent(rt, model=model)
+    budget = {"max_actions": 64, "max_test_runs": 6} if rt.config.require_code_changes else {}
+    return CoderAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), model=model, **budget)
