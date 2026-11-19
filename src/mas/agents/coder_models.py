@@ -27,7 +27,8 @@ class CoderTask:
         self.required_artifact_suffixes = tuple(self.required_artifact_suffixes)
         if not self.description.strip() or not self.task_id.strip():
             raise ValueError("任务描述与 task_id 不能为空")
-        if not self.required_tools or set(self.required_tools) - ACCEPTANCE_TOOLS:
+        if (not self.required_tools and not self.required_artifact_suffixes
+                or set(self.required_tools) - ACCEPTANCE_TOOLS):
             raise ValueError("required_tools 必须是受支持的非空验收操作列表")
         if set(self.required_artifact_suffixes) - {".md", ".txt", ".html"}:
             raise ValueError("不支持的交付格式")

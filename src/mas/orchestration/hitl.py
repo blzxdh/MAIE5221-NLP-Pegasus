@@ -42,6 +42,8 @@ def needs_clarification(task: str, model=None) -> str | None:
         'Ask one concise question in the user language, combining related inputs if needed. '
         'For a proposed personal allocation, missing investment horizon, risk tolerance, or objective can be material. '
         'For ordinary implementation and editorial choices, choose reasonable defaults. '
+        'When the requester delegates a decision to the team, do not ask about that decision. '
+        'In a follow-up that refers to an earlier deliverable, the team still has that deliverable. '
         'If a human clarification in this message already supplies the missing inputs, proceed. '
         'Tool approvals happen separately. Return only JSON: {"question": null} or {"question":"..."}.'
     ), model=model, max_iteration=1)

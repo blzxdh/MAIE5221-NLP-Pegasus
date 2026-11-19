@@ -127,6 +127,10 @@ class CoderAgent(MasAgent):
         self._summary = redact(response.msgs[0].content[:6000] if response and response.msgs else "")
         if exc is not None:
             return False, self._summary, redact(f"{type(exc).__name__}: {exc}")
+        if self._task and self._task.required_artifact_suffixes and not self._task.required_tools:
+            # execute_task checks the actual output files at each round boundary.
+            ready = not (self.session.cancelled or self.session.handoff or self.session.exhausted)
+            return ready, self._summary, None if ready else "任务仍在等待输入或已用完执行预算"
         try:
             # 未提供结构化验收条件时按代码任务处理，不能仅凭 read/status 成功就完成。
             success, error = self.session.check(
