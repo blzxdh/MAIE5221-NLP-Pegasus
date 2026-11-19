@@ -50,6 +50,7 @@ class AgentConfig:
     prompt: str = ""
     required_tools: list[str] = field(default_factory=lambda: ["run_tests"])
     artifact_formats: list[str] = field(default_factory=list)
+    require_code_changes: bool = False
 
     def __post_init__(self):
         self.kind = self.kind or self.agent_id

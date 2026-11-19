@@ -59,6 +59,20 @@ def _has_deliverable(runtime, before, suffixes):
     return False
 
 
+def _has_feature_changes(runtime, before, test_path):
+    tests = PurePath(test_path)
+    source_changed = tests_changed = False
+    for name, metadata in snapshot(runtime).items():
+        path = PurePath(name)
+        if metadata == before.get(name) or not metadata["size"]:
+            continue
+        if path.is_relative_to(tests):
+            tests_changed |= path.suffix == ".py" and path.name.startswith("test_")
+        elif path.suffix in {".py", ".html", ".css", ".js"}:
+            source_changed = True
+    return source_changed and tests_changed
+
+
 def _workspace_lock(rt):
     with _LOCK_GUARD:
         return _LOCKS.setdefault(str(rt.workspace.root), threading.RLock())
@@ -273,11 +287,13 @@ class CoderAgent(MasAgent):
                     "context_data": task.context,
                     "input_files": list(task.inputs),
                     "required_artifact_suffixes": task.required_artifact_suffixes,
+                    "require_new_code_and_tests": task.require_code_changes,
                     "execution_notes": "Build the smallest working deliverable. Use the supplied files. "
                     "Keep each write small. Save the final requested artifact on disk; generator sources alone do not count. "
                     "Write all output before final tests under the requested test path.",
                 }, ensure_ascii=False)
-                before_delivery = snapshot(self.runtime) if task.required_artifact_suffixes else {}
+                verify_deliverable = task.required_artifact_suffixes or task.require_code_changes
+                before_delivery = snapshot(self.runtime) if verify_deliverable else {}
                 for rounds in range(1, max_rounds + 1):
                     if self.session.cancelled:
                         error = "任务已取消"
@@ -295,6 +311,7 @@ class CoderAgent(MasAgent):
                             "description": task.description, "context_data": task.context,
                             "required_tools": task.required_tools, "test_path": task.test_path,
                             "required_artifact_suffixes": task.required_artifact_suffixes,
+                            "require_new_code_and_tests": task.require_code_changes,
                             "instruction": "恢复暂时失败的任务。检查已写的文件，继续完成剩余工作。"
                                            "不要重写已完成文件。把很长的文件分成更小的工具调用。",
                         }, ensure_ascii=False)
@@ -315,6 +332,10 @@ class CoderAgent(MasAgent):
                             self.runtime, before_delivery, task.required_artifact_suffixes)):
                         success = False
                         error = f"缺少新生成或更新的交付文件（{', '.join(task.required_artifact_suffixes)}）"
+                    if success and task.require_code_changes and not _has_feature_changes(
+                            self.runtime, before_delivery, task.test_path):
+                        success = False
+                        error = "This task requires new or updated source and feature tests. Passing old tests alone is insufficient."
                     if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
                         break
                     prompt = json.dumps({

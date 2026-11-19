@@ -21,6 +21,7 @@ class CoderTask:
     context: list[str] = field(default_factory=list)
     auto_verify: bool = False
     required_artifact_suffixes: tuple[str, ...] = ()
+    require_code_changes: bool = False
 
     def __post_init__(self):
         self.required_tools = tuple(self.required_tools)
@@ -32,6 +33,8 @@ class CoderTask:
             raise ValueError("required_tools 必须是受支持的非空验收操作列表")
         if set(self.required_artifact_suffixes) - {".md", ".txt", ".html"}:
             raise ValueError("不支持的交付格式")
+        if self.require_code_changes and "run_tests" not in self.required_tools:
+            raise ValueError("代码变更验收要求 run_tests")
 
 
 @dataclass

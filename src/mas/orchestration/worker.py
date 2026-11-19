@@ -102,7 +102,8 @@ class TaskAwareWorker(SingleAgentWorker):
             request = CoderTask(task.content, task_id=task.id, parent_id=task.parent.id if task.parent else None,
                                 inputs=inputs, context=notes, auto_verify=True,
                                 required_tools=tuple(agent.runtime.config.required_tools),
-                                required_artifact_suffixes=formats)
+                                required_artifact_suffixes=formats,
+                                require_code_changes=agent.runtime.config.require_code_changes)
             result = await agent.aexecute_task(request)
             payload = result.to_dict()
             manifest = payload.pop("workspace_files")

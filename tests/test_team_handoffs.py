@@ -70,6 +70,16 @@ def test_build_script_without_the_requested_html_is_incomplete(tmp_path):
         assert not result.success and ".html" in result.error
 
 
+def test_old_passing_tests_do_not_complete_a_feature_request(tmp_path):
+    with AgentRuntime("coder", data_root=tmp_path, backend="local") as runtime:
+        runtime.workspace.write_text("tests/test_old.py", "def test_old(): assert 2 + 2 == 4\n")
+        agent = CoderAgent(runtime, model=ScriptedCoderModel([("run_tests", {"path": "tests"}), None]),
+                           auto_reflect=False)
+        result = agent.execute_task(CoderTask("Add a new feature", require_code_changes=True), max_rounds=1)
+        assert result.tests["passed"] == 1
+        assert not result.success and "new or updated source" in result.error
+
+
 def test_clarification_resumes_same_group_task(tmp_path):
     seen = []
 

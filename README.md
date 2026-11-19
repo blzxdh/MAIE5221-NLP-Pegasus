@@ -52,6 +52,8 @@ MAS_DATA_DIR=data/editorial mas chat --team configs/editorial.yaml
 
 在 `sandbox` 中设置 `retrieval_provider: deepseek` 可使用 DeepSeek 网页检索，复用 `.env` 中的 `DEEPSEEK_API_KEY`。该请求由宿主程序向 DeepSeek 发出。未配置该选项时使用原有容器检索。代码角色可通过 `required_tools` 指定验收工具，默认要求实际通过 `run_tests`。文稿角色可配置 `required_tools: []` 及 `artifact_formats: [.md, .txt, .html]`，由系统核验实际生成的文件。代码交接会把通过验证的文件副本传给后续代码角色，各角色继续使用自己的工作区。
 
+负责实现功能的代码角色可设置 `require_code_changes: true`，同时验收本轮源码和测试文件的变更。验收或发布角色可以直接复测交接的产物。
+
 ## 执行后端
 
 运行任务前，启动 Docker Linux 引擎并构建镜像：
