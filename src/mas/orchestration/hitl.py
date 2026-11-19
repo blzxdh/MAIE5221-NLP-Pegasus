@@ -10,9 +10,14 @@
 """
 from __future__ import annotations
 
-import json
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..sandbox.policy import Action
+
+
+class Clarification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str | None = Field(min_length=1, max_length=800)
 
 
 def human_tools() -> list:
@@ -47,14 +52,18 @@ def needs_clarification(task: str, model=None) -> str | None:
         'If a human clarification in this message already supplies the missing inputs, proceed. '
         'Tool approvals happen separately. Return only JSON: {"question": null} or {"question":"..."}.'
     ), model=model, max_iteration=1)
-    response = agent.step(task)
-    raw = response.msgs[0].content.strip() if response.msgs else ""
-    if raw.startswith("```json\n") and raw.endswith("```"):
-        raw = raw[8:-3].strip()
-    answer = json.loads(raw)
-    if not isinstance(answer, dict) or set(answer) != {"question"}:
-        raise ValueError("澄清结果格式无效")
-    question = answer["question"]
-    if question is not None and (not isinstance(question, str) or not question.strip() or len(question) > 800):
-        raise ValueError("澄清问题无效")
-    return question.strip() if question is not None else None
+    for attempt in range(2):
+        response = agent.step(task, response_format=Clarification)
+        message = response.msgs[0] if response.msgs else None
+        parsed = getattr(message, "parsed", None)
+        raw = message.content.strip() if message else ""
+        if raw.startswith("```json\n") and raw.endswith("```"):
+            raw = raw[8:-3].strip()
+        try:
+            value = parsed if isinstance(parsed, Clarification) else Clarification.model_validate_json(raw)
+        except ValidationError:
+            if attempt == 1:
+                raise ValueError("澄清结果格式无效") from None
+            agent.reset()
+        else:
+            return value.question.strip() if value.question else None
