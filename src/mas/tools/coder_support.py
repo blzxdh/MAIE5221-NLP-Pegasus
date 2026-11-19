@@ -17,6 +17,10 @@ TEXT_SUFFIXES = {".py", ".md", ".txt", ".toml", ".ini", ".cfg", ".json", ".yaml"
 SECRET_KEYS = ("GITHUB_TOKEN", "DEEPSEEK_API_KEY", "HKGAI_API_KEY", "GITHUB_ACCESS_TOKEN")
 
 
+def is_internal_part(name: str) -> bool:
+    return name in INTERNAL_DIRS or name.startswith((".venv_", ".venv-", "venv_", "venv-"))
+
+
 def execution_result(result) -> dict:
     return {"ok": result.ok, "exit_code": result.exit_code, "timed_out": result.timed_out,
             "stdout": result.stdout[-6000:], "stderr": result.stderr[-3000:],
@@ -43,7 +47,7 @@ def redact(value):
 def code_path(rt: AgentRuntime, path: str) -> tuple[Path, str]:
     full = rt.workspace.resolve(path)
     relative = full.relative_to(rt.workspace.root)
-    if any(p in INTERNAL_DIRS or p.startswith(".env") for p in relative.parts):
+    if any(is_internal_part(p) or p.startswith(".env") for p in relative.parts):
         raise ValueError("不能通过代码工具访问内部目录或 .env 文件")
     if full.suffix.lower() not in TEXT_SUFFIXES and full.name != ".gitignore":
         raise ValueError("仅支持 Python、网页源码、文本项目配置及 .md / .txt 文档")
@@ -54,7 +58,7 @@ def snapshot(rt: AgentRuntime) -> dict[str, dict]:
     """按内容识别验证后的修改，包括通过 shell 改写的文件；不遍历内部目录。"""
     files, total = {}, 0
     for directory, dirs, names in os.walk(rt.workspace.root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in INTERNAL_DIRS)
+        dirs[:] = sorted(d for d in dirs if not is_internal_part(d))
         for name in sorted(names):
             path = Path(directory) / name
             rel = path.relative_to(rt.workspace.root).as_posix()

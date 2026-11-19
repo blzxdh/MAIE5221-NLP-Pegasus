@@ -5,7 +5,7 @@ import uuid
 import xml.etree.ElementTree as ET
 
 from ..core.toolkit import MasToolkit
-from .coder_support import CoderSession, code_path, execution_result, fingerprint, snapshot
+from .coder_support import CoderSession, code_path, execution_result, fingerprint, is_internal_part, snapshot
 
 
 class CodeTools(MasToolkit):
@@ -36,13 +36,12 @@ class CodeTools(MasToolkit):
             path: 工作区相对目录。
         """
         def listing():
-            from .coder_support import INTERNAL_DIRS
             full = self.rt.workspace.resolve(path)
             rel = full.relative_to(self.rt.workspace.root)
-            if any(p in INTERNAL_DIRS or p.startswith(".env") for p in rel.parts):
+            if any(is_internal_part(p) or p.startswith(".env") for p in rel.parts):
                 raise ValueError("不能列出内部目录")
             items = [p.name + ("/" if p.is_dir() else "") for p in full.iterdir()
-                     if p.name not in INTERNAL_DIRS and not p.name.startswith(".env")]
+                     if not is_internal_part(p.name) and not p.name.startswith(".env")]
             return {"ok": True, "files": sorted(items)[:200]}
         return self.session.invoke("list_code", {"path": path}, listing)
 

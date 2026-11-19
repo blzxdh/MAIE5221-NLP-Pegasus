@@ -14,6 +14,7 @@ from mas.config import load_settings
 from mas.core import AgentRuntime
 from mas.orchestration.chat import ChatRouter
 from mas.orchestration.worker import TaskAwareWorker, dependency_notes
+from mas.tools.coder_support import snapshot
 from mas.tools.deepseek_search import DeepSeekRetrieval
 from scripts.smoke_coder import ScriptedCoderModel
 
@@ -78,6 +79,15 @@ def test_old_passing_tests_do_not_complete_a_feature_request(tmp_path):
         result = agent.execute_task(CoderTask("Add a new feature", require_code_changes=True), max_rounds=1)
         assert result.tests["passed"] == 1
         assert not result.success and "new or updated source" in result.error
+
+
+def test_named_virtual_environment_is_not_part_of_delivery_snapshot(tmp_path):
+    with AgentRuntime("coder", data_root=tmp_path, backend="local") as runtime:
+        runtime.workspace.write_text("app.py", "print('example')")
+        executable = runtime.workspace.resolve(".venv_qa/bin/python")
+        executable.parent.mkdir(parents=True)
+        executable.symlink_to(tmp_path / "interpreter")
+        assert set(snapshot(runtime)) == {"app.py"}
 
 
 def test_clarification_resumes_same_group_task(tmp_path):
