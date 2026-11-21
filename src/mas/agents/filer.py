@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from agent2.event_dates import dates_in
+
 from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..core.task_context import worker_task
@@ -85,11 +87,16 @@ class FilerAgent(MasAgent):
             ) or ""
         ep, message = super()._before(input_message)
         body = message if isinstance(message, str) else message.content
-        message = (
-            f"{body}{NUDGE}"
-            if isinstance(message, str)
-            else message.create_new_instance(f"{body}{NUDGE}")
-        )
+        instructions = NUDGE
+        if identity and identity.event_window:
+            start, end = identity.event_window
+            choices = "\n".join(f"{event['title']} | {event['date']} | {event['source_url']}"
+                                for event in identity.verified_events)
+            instructions += (f"\n已核实事件的实际日期必须在 {start} 到 {end} 内。"
+                             "每个发布渠道都应以过去时写同一个事件，并在文件中保留完整日期与核实链接。"
+                             f"只能使用以下已核实事件：\n{choices}")
+        message = (f"{body}{instructions}" if isinstance(message, str)
+                   else message.create_new_instance(f"{body}{instructions}"))
         return ep, message
 
     def judge_success(self, response, exc):
@@ -104,7 +111,23 @@ class FilerAgent(MasAgent):
             return base_ok, text, error
         if "ERROR:" in text:
             return False, text, "工具执行失败（回答中出现 ERROR）"
-        used = {item["tool"] for item in self.tool_results(response)}
+        tools = self.tool_results(response)
+        used = {item["tool"] for item in tools}
+        identity = worker_task.get()
+        if identity and identity.event_window and used & {"write_file", "edit_file"}:
+            documents = {item["args"].get("path") for item in tools
+                         if item["tool"] in {"write_file", "edit_file"} and item["ok"] is not False}
+            if not documents or not identity.verified_events:
+                return False, text, "缺少经来源核实的事件日期与文稿证据"
+            for path in documents:
+                try:
+                    document = self.runtime.workspace.read_text(path)
+                except (OSError, TypeError, ValueError):
+                    return False, text, "文稿无法读回核对"
+                dates = dates_in(document)
+                if not any(e["date"] in dates and e["source_url"] in document
+                           for e in identity.verified_events):
+                    return False, text, "文稿须写入已核实的完整事件日期并附原始来源链接"
         required = _mutation_kinds(getattr(self, "_request_text", ""))
         required.update(_mutation_kinds(text, claims=True))
         if "file" in required and not used.intersection(_FILE_MUTATIONS):

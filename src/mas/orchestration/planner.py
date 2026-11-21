@@ -24,6 +24,7 @@ from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..llm import create_model
 from . import prompts
+from .acceptance import current_request, implementation_task
 from .coder_handoff import PlannerCoder as PlannerCoder
 from .hitl import needs_clarification
 from .worker import TaskAwareWorkforce
@@ -85,6 +86,7 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
         default_model=model,
         share_memory=False,
         task_timeout_seconds=task_timeout_seconds,
+        graceful_shutdown_timeout=0,
         failure_handling_config=FailureHandlingConfig(
             max_retries=2,
             enabled_strategies=[RecoveryStrategy.RETRY, RecoveryStrategy.REPLAN,
@@ -137,6 +139,17 @@ def run_task(wf: Workforce, content: str, task_id: str) -> Task:
                 task.result = handoff.get("needed_input") or handoff["reason"]
                 task.additional_info = dict(task.additional_info or {}, status="needs_input")
                 break
+        if (isinstance(wf, TaskAwareWorkforce) and task.state == TaskState.DONE
+                and implementation_task(current_request(content))):
+            pending = [task]
+            while pending:
+                candidate = pending.pop()
+                if candidate.state == TaskState.DONE and (candidate.additional_info or {}).get('feature_verified'):
+                    break
+                pending.extend(candidate.subtasks)
+            else:
+                task.state = TaskState.FAILED
+                task.result = "未验证新功能：没有交付同时具有源码变更和通过测试的实现子任务。\n" + (task.result or "")
         return task
     finally:
         for agent, old_task, old_parent in previous:

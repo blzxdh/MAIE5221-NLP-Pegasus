@@ -13,6 +13,7 @@ from camel.messages import BaseMessage
 from camel.responses import ChatAgentResponse
 from camel.societies.workforce.utils import TaskResult
 
+from agent2.event_dates import verified_occurrence
 from agent2.research import MAX_MODEL_CALLS, ResearchAgent
 from agent2.history import HistoryStore
 from agent2.research_model import CamelResearchModel
@@ -81,7 +82,7 @@ def _valid_result(result):
         return False
     required_meta = {"model", "model_calls", "is_mock", "requested_top_k", "sources_used", "retrieval_status", "content_is_untrusted"}
     if (not isinstance(metadata, dict) or not required_meta <= set(metadata)
-            or set(metadata) - required_meta - DIAGNOSTIC_FIELDS
+            or set(metadata) - required_meta - DIAGNOSTIC_FIELDS - {"verified_event"}
             or not valid_backend_diagnostics(metadata)):
         return False
     if (not isinstance(metadata["model"], str) or len(metadata["model"]) > 100
@@ -117,6 +118,16 @@ def _valid_result(result):
         if (not isinstance(citations, list) or not 1 <= len(citations) <= 5
                 or any(not isinstance(c, str) or c not in source_ids for c in citations)
                 or len(set(citations)) != len(citations)):
+            return False
+    if "verified_event" in metadata:
+        event = metadata["verified_event"]
+        if not isinstance(event, dict) or set(event) != {"title", "date", "quote", "source_id", "source_url"}:
+            return False
+        proof = {key: value for key, value in event.items() if key != "source_url"}
+        try:
+            if event != verified_occurrence(proof, sources, ("2000-01-01", "2099-12-31")):
+                return False
+        except ValueError:
             return False
     return True
 
@@ -241,9 +252,22 @@ class SearcherAgent(MasAgent):
                             context = research_task.get("context", "")
                             research_task = {**research_task,
                                              "context": f"Role: {role[:700]}\n{context}"[:10000]}
+                        if identity and identity.event_window:
+                            research_task = dict(research_task, event_window=identity.event_window)
                         result = self._research_agent.run(research_task)
                 if not _valid_result(result):
                     result = failure_result(task, "INVALID_RESEARCH_RESULT", "Research returned an invalid response.")
+                if identity and identity.event_window and _successful(result):
+                    event = result["metadata"].get("verified_event")
+                    start, end = identity.event_window
+                    if not event or not start <= event["date"] <= end:
+                        result = failure_result(task, "UNVERIFIED_EVENT_DATE", "No verified occurrence inside the requested interval.")
+                    elif identity.verified_events and not any(
+                            event["date"] == row["date"] and (
+                                event["title"].casefold() == row["title"].casefold()
+                                or event["source_url"] == row["source_url"])
+                            for row in identity.verified_events):
+                        result = failure_result(task, "EVENT_CHANGED", "Verify the selected upstream event rather than changing its date.")
                 success = _successful(result)
                 # A purported success with no verifiable citations is a failure.
                 if result.get("status") in {"success", "partial_success"} and not success:

@@ -190,6 +190,18 @@
         "content_is_untrusted": {
           "const": true
         },
+        "verified_event": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["title", "date", "source_id", "source_url", "quote"],
+          "properties": {
+            "title": {"type": "string", "maxLength": 240},
+            "date": {"type": "string", "format": "date"},
+            "source_id": {"type": "string", "pattern": "^S[1-5]$"},
+            "source_url": {"type": "string", "maxLength": 4096},
+            "quote": {"type": "string", "minLength": 20, "maxLength": 360}
+          }
+        },
         "backend": {
           "type": "string"
         },
