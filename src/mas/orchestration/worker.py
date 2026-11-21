@@ -80,8 +80,23 @@ class TaskAwareWorker(SingleAgentWorker):
             worker_task.reset(token)
 
     def _artifact_inputs(self, dependencies, target):
-        inputs, total = {}, 0
+        candidates, visited = {}, set()
+        direct = {dep.id: dep for dep in dependencies}
+        ordered = []
+
+        def visit(dep):
+            if dep.id in visited:
+                return
+            visited.add(dep.id)
+            for upstream in dep.dependencies:
+                if upstream.id in direct:
+                    visit(direct[upstream.id])
+            ordered.append(dep)
+
         for dep in dependencies:
+            visit(dep)
+        # A downstream verified revision supersedes an earlier version of the same file.
+        for dep in ordered:
             source = self.artifact_workers.get(dep.assigned_worker_id)
             manifest = (dep.additional_info or {}).get("code_manifest", {})
             if dep.state != TaskState.DONE or source is None or source is target:
@@ -96,14 +111,17 @@ class TaskAwareWorker(SingleAgentWorker):
                 data = src.read_bytes()
                 if sha256(data).hexdigest() != file["sha256"]:
                     continue  # Only import the validated snapshot.
-                if len(inputs) >= 120 or total + len(data) > 2_000_000:
-                    raise ValueError("代码交接超过文件或字节上限")
-                if dst.exists():
-                    current_hash = sha256(dst.read_bytes()).hexdigest()
-                    if current_hash == file["sha256"] or current_hash != target.imported_artifacts[name]:
-                        continue
-                inputs[name] = data.decode("utf-8")
-                total += len(data)
+                if dst.exists() and sha256(dst.read_bytes()).hexdigest() != target.imported_artifacts[name]:
+                    continue
+                candidates[name] = data, file["sha256"]
+        inputs, total = {}, 0
+        for name, (data, digest) in candidates.items():
+            if target.imported_artifacts.get(name) == digest and target.workspace.exists(name):
+                continue  # Already has the selected revision, even if an earlier dependency differs.
+            if len(inputs) >= 120 or total + len(data) > 2_000_000:
+                raise ValueError("代码交接超过文件或字节上限")
+            inputs[name] = data.decode("utf-8")
+            total += len(data)
         return inputs
 
     async def _process_coder(self, task, dependencies):

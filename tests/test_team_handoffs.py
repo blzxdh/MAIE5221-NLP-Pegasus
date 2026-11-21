@@ -209,3 +209,27 @@ def test_feature_with_a_collected_new_test_is_accepted(tmp_path):
         result = agent.execute_task(CoderTask('Implement a feature.', require_code_changes=True), max_rounds=1)
     assert result.success is True
     assert result.tests['passed_test_files'] == ['tests/test_feature.py']
+
+
+def test_release_does_not_restore_an_older_revision_when_qa_version_is_already_present(tmp_path):
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        runtimes = [stack.enter_context(AgentRuntime('coder', data_root=tmp_path / role, backend='local'))
+                    for role in ('dev', 'qa', 'release')]
+        dev, qa, release = runtimes
+        name = 'tests/test_app.py'
+        dev.workspace.write_text(name, 'old verification')
+        qa.workspace.write_text(name, 'verified correction')
+        release.workspace.write_text(name, 'verified correction')
+        release.imported_artifacts[name] = snapshot(qa)[name]['sha256']
+        impl = Task(id='impl', content='Implement', state=TaskState.DONE, assigned_worker_id='dev',
+                    additional_info={'code_manifest': snapshot(dev)})
+        review = Task(id='review', content='Verify', state=TaskState.DONE, assigned_worker_id='qa',
+                      additional_info={'code_manifest': snapshot(qa)}, dependencies=[impl])
+        node = TaskAwareWorker('release', CoderAgent(release, model=ScriptedCoderModel([None])))
+        node.artifact_workers = {'dev': dev, 'qa': qa}
+        assert node._artifact_inputs([impl, review], release) == {}
+        assert node._artifact_inputs([review, impl], release) == {}
+        release.workspace.write_text(name, 'release-owned revision')
+        assert node._artifact_inputs([impl, review], release) == {}
