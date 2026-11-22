@@ -116,7 +116,7 @@ class CodeTools(MasToolkit):
             result = self.rt.executor.run_argv([
                 self.rt.executor.python_executable, "-B", "-X", f"pycache_prefix=.mas/bytecode/{uuid.uuid4().hex}",
                 "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                f"--junitxml={report}", "--", rel,
+                "-o", "junit_family=xunit1", f"--junitxml={report}", "--", rel,
             ], timeout)
             outcome = execution_result(result)
             # 保存执行器实际收到的路径，验收时不依赖模型复述。
@@ -131,12 +131,17 @@ class CodeTools(MasToolkit):
                 errors = sum(c.find("error") is not None for c in cases)
                 skipped = sum(c.find("skipped") is not None for c in cases)
                 passed = len(cases) - failed - errors - skipped
+                passed_nodes = [c for c in cases if not any(
+                    c.find(tag) is not None for tag in ("failure", "error", "skipped"))]
+                passed_cases = [f"{c.get('classname', '')}::{c.get('name', '')}"[:240] for c in passed_nodes]
+                passed_test_files = sorted({name for c in passed_nodes if (name := c.get('file'))})
                 details = [node.text or node.get("message", "") for c in cases for node in c
                            if node.tag in {"failure", "error"}]
                 outcome.update(ok=result.ok and passed > 0 and failed == errors == 0,
                                passed=passed, failed=failed, errors=errors, skipped=skipped,
                                summary=f"{passed} passed, {failed} failed, {errors} errors, {skipped} skipped",
-                               details="\n".join(details)[:6000], report=report)
+                               details="\n".join(details)[:6000], report=report,
+                               passed_cases=passed_cases[:80], passed_test_files=passed_test_files)
             after = fingerprint(snapshot(self.rt))
             if before != after:
                 outcome.update(ok=False, error="测试期间工作区文件发生变化，请重新验证")

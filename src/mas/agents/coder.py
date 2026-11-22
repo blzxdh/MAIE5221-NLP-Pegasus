@@ -59,16 +59,19 @@ def _has_deliverable(runtime, before, suffixes):
     return False
 
 
-def _has_feature_changes(runtime, before, test_path):
+def _has_feature_changes(runtime, before, test_path, passed_tests):
     tests = PurePath(test_path)
+    passed_files = {PurePath(path) for path in passed_tests}
     source_changed = tests_changed = False
     for name, metadata in snapshot(runtime).items():
         path = PurePath(name)
         if metadata == before.get(name) or not metadata["size"]:
             continue
-        if path.is_relative_to(tests):
-            tests_changed |= path.suffix == ".py" and path.name.startswith("test_")
-        elif path.suffix in {".py", ".html", ".css", ".js"}:
+        is_test = path.is_relative_to(tests) if tests.suffix != ".py" else path == tests
+        if is_test:
+            tests_changed |= path in passed_files and path.suffix == ".py"
+        elif path.suffix in {".py", ".html", ".css", ".js"} and not (
+                path.name.startswith("test_") or path.name.endswith("_test.py")):
             source_changed = True
     return source_changed and tests_changed
 
@@ -272,7 +275,7 @@ class CoderAgent(MasAgent):
             self.current_parent_id = task.parent_id
             started, rounds, success, error = time.monotonic(), 0, False, None
             fatal_error = False
-            initial = {}
+            initial, before_delivery = {}, {}
             task_log = JsonlStore(self.runtime.memory.dir / "coder_tasks.jsonl")
             try:
                 initial = snapshot(self.runtime)
@@ -291,17 +294,20 @@ class CoderAgent(MasAgent):
                     "require_new_code_and_tests": task.require_code_changes,
                     "execution_notes": "Build the smallest working deliverable. Use the supplied files. "
                     "Keep each write small. Save the final requested artifact on disk; generator sources alone do not count. "
-                    "Write all output before final tests under the requested test path.",
+                    "Write all output before final tests under the requested test path. "
+                    "Do not commit or reorganize working files unless explicitly requested by the user. "
+                    "If a report or usage guide is required, write it before running final tests. "
+                    "After the tools finish, report results and written paths; do not end with a statement of planned work.",
                 }, ensure_ascii=False)
                 verify_deliverable = task.required_artifact_suffixes or task.require_code_changes
                 before_delivery = snapshot(self.runtime) if verify_deliverable else {}
-                if task.require_code_changes:
-                    # A retry should be measured against the last accepted delivery.
-                    # Partial files from a failed attempt can still become the new revision.
-                    for row in reversed(task_log.read_all()):
-                        if row.get("success") and row.get("workspace_files"):
-                            before_delivery = row["workspace_files"]
-                            break
+                if verify_deliverable:
+                    # A retry uses the same task baseline, including a scheduler quality retry.
+                    attempts = task_log.read_all()
+                    same_task = next((row for row in reversed(attempts)
+                                      if row.get("task_id") == task.task_id and "delivery_baseline" in row), None)
+                    if same_task is not None:
+                        before_delivery = same_task["delivery_baseline"]
                 for rounds in range(1, max_rounds + 1):
                     if self.session.cancelled:
                         error = "任务已取消"
@@ -341,7 +347,8 @@ class CoderAgent(MasAgent):
                         success = False
                         error = f"缺少新生成或更新的交付文件（{', '.join(task.required_artifact_suffixes)}）"
                     if success and task.require_code_changes and not _has_feature_changes(
-                            self.runtime, before_delivery, task.test_path):
+                            self.runtime, before_delivery, task.test_path,
+                            (self.session.tests or {}).get("passed_test_files", [])):
                         success = False
                         error = "This task requires new or updated source and feature tests. Passing old tests alone is insufficient."
                     if success or self.session.handoff or self.session.exhausted or self.session.cancelled:
@@ -391,7 +398,10 @@ class CoderAgent(MasAgent):
                                      rounds, round(time.monotonic() - started, 3), artifacts,
                                      self.session.tests, git, self.session.handoff, agent_id=self.runtime.agent_id,
                                      workspace_files=manifest if success else {})
-            task_log.append(redact(result.to_dict()))
+            record = result.to_dict()
+            if task.required_artifact_suffixes or task.require_code_changes:
+                record["delivery_baseline"] = before_delivery
+            task_log.append(redact(record))
             self.last_result, self._task = result, None
             return result
 

@@ -133,3 +133,103 @@ def test_hosted_search_returns_readable_pages_and_keeps_key_on_host(monkeypatch)
     assert result["status"] == "success"
     assert len(result["results"]) == 1 and result["results"][0]["text"] == "Fetched article"
     sandbox.run.assert_not_called()
+
+
+def test_workforce_requires_feature_delta_without_role_flag(tmp_path):
+    with AgentRuntime('coder', data_root=tmp_path, backend='local') as rt:
+        rt.workspace.write_text('app.py', 'value = 1\n')
+        rt.workspace.write_text('tests/test_old.py', 'def test_old(): assert True\n')
+        model = ScriptedCoderModel([('run_tests', {'path': 'tests'}), None, None, None])
+        node = TaskAwareWorker('coder', CoderAgent(rt, model=model, auto_reflect=False))
+        node.artifact_workers = {}
+        task = Task(id='feature', content='[implementation] Extend the app with a new feature.')
+        assert asyncio.run(node._process_task(task, [])) == TaskState.FAILED
+        assert task.additional_info['coder_result']['tests']['passed'] == 1
+        assert 'Passing old tests' in task.additional_info['coder_result']['error']
+        assert 'code_manifest' not in task.additional_info
+
+
+def test_quality_rejection_is_not_a_completed_dependency(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from camel.societies.workforce import Workforce
+    from camel.societies.workforce.utils import TaskAnalysisResult
+
+    from mas.llm import create_model
+    from mas.orchestration.worker import TaskAwareWorkforce
+
+    decision = TaskAnalysisResult(reasoning='Missing file', quality_score=20, issues=['No requested chart'])
+    monkeypatch.setattr(Workforce, '_analyze_task', lambda self, *a, **k: decision)
+    model = create_model('stub')
+    wf = TaskAwareWorkforce('test', default_model=model)
+    wf._mark_task_permanently_failed = AsyncMock(side_effect=lambda task: setattr(task, 'state', TaskState.FAILED))
+    accepted = AsyncMock()
+    monkeypatch.setattr(Workforce, '_handle_completed_task', accepted)
+    task = Task(id='chart', content='Create the chart', state=TaskState.DONE,
+                result='Done', additional_info={'code_manifest': {'old.py': {}}})
+    wf._analyze_task(task, for_failure=False)
+    asyncio.run(wf._handle_completed_task(task))
+    assert task.state == TaskState.FAILED and 'No requested chart' in task.result
+    assert 'code_manifest' not in task.additional_info
+    assert wf._stop_requested and not accepted.called
+
+
+def test_implementation_group_cannot_finish_when_planner_only_requests_verification(monkeypatch):
+    from mas.llm import create_model
+    from mas.orchestration.planner import build_workforce, run_task
+
+    wf = build_workforce({}, model=create_model('stub'))
+    finished = Task(id='feature', content='Extend the app with a new dashboard.', state=TaskState.DONE,
+                    result='The old tests pass.')
+    finished.subtasks = [Task(id='review', content='Run tests.', state=TaskState.DONE)]
+    monkeypatch.setattr(wf, 'process_task', lambda _: finished)
+    result = run_task(wf, finished.content, finished.id)
+    assert result.state == TaskState.FAILED and '未验证新功能' in result.result
+
+
+def test_uncollected_changed_tests_are_not_evidence_for_new_feature(tmp_path):
+    with AgentRuntime('coder', data_root=tmp_path, backend='local') as rt:
+        rt.workspace.write_text('tests/test_old.py', 'def test_old(): assert True\n')
+        script = [('write_code', {'path': 'app.py', 'code': 'value = 2\n'}),
+                  ('write_code', {'path': 'tests/test_feature.py', 'code': '# No collected test\n'}),
+                  ('run_tests', {'path': 'tests'}), None]
+        agent = CoderAgent(rt, model=ScriptedCoderModel(script), auto_reflect=False)
+        result = agent.execute_task(CoderTask('Implement a feature.', require_code_changes=True), max_rounds=1)
+    assert result.success is False
+    assert result.tests['passed_test_files'] == ['tests/test_old.py']
+
+
+def test_feature_with_a_collected_new_test_is_accepted(tmp_path):
+    with AgentRuntime('coder', data_root=tmp_path, backend='local') as rt:
+        script = [('write_code', {'path': 'app.py', 'code': 'value = 2\n'}),
+                  ('write_code', {'path': 'tests/test_feature.py',
+                                  'code': 'from app import value\ndef test_value(): assert value == 2\n'}),
+                  ('run_tests', {'path': 'tests'}), None]
+        agent = CoderAgent(rt, model=ScriptedCoderModel(script), auto_reflect=False)
+        result = agent.execute_task(CoderTask('Implement a feature.', require_code_changes=True), max_rounds=1)
+    assert result.success is True
+    assert result.tests['passed_test_files'] == ['tests/test_feature.py']
+
+
+def test_release_does_not_restore_an_older_revision_when_qa_version_is_already_present(tmp_path):
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        runtimes = [stack.enter_context(AgentRuntime('coder', data_root=tmp_path / role, backend='local'))
+                    for role in ('dev', 'qa', 'release')]
+        dev, qa, release = runtimes
+        name = 'tests/test_app.py'
+        dev.workspace.write_text(name, 'old verification')
+        qa.workspace.write_text(name, 'verified correction')
+        release.workspace.write_text(name, 'verified correction')
+        release.imported_artifacts[name] = snapshot(qa)[name]['sha256']
+        impl = Task(id='impl', content='Implement', state=TaskState.DONE, assigned_worker_id='dev',
+                    additional_info={'code_manifest': snapshot(dev)})
+        review = Task(id='review', content='Verify', state=TaskState.DONE, assigned_worker_id='qa',
+                      additional_info={'code_manifest': snapshot(qa)}, dependencies=[impl])
+        node = TaskAwareWorker('release', CoderAgent(release, model=ScriptedCoderModel([None])))
+        node.artifact_workers = {'dev': dev, 'qa': qa}
+        assert node._artifact_inputs([impl, review], release) == {}
+        assert node._artifact_inputs([review, impl], release) == {}
+        release.workspace.write_text(name, 'release-owned revision')
+        assert node._artifact_inputs([impl, review], release) == {}

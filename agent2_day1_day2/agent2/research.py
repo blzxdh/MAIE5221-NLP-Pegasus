@@ -8,11 +8,24 @@ import re
 from time import perf_counter
 
 from .models import SearchRequest
+from .event_dates import event_window, occurrence_candidates, verified_occurrence
 from .diagnostics import public_backend_diagnostics, safe_error_message
 from .ranking import canonical_url
 from .research_model import CamelResearchModel, ModelError
 from .retrieval import RetrievalAgent
 
+
+EVENT_SUMMARY = (
+    '\nSelect one completed event in the supplied inclusive event_window. Return exactly '
+    'the normal evidence_summary JSON field plus "event":{"title":"event title","date":"YYYY-MM-DD",'
+    '"quote":"verbatim source excerpt including the full date","source_id":"S1"}. '
+    'Prefer official, post-event coverage. The quote must describe the actual event date '
+    'and identify the event; a page publication date or a future announcement is not proof. '
+    'Prefer a source whose headline and text explicitly say the event took place. '
+    'For an event spanning multiple dates use its start date. The evidence_summary must focus on the selected event. When a verified prerequisite '
+    'identifies an event, keep that same event title verbatim and corroborate the date rather than switching topics. '
+    'If no source supports a qualifying event, return an empty evidence_summary and event:null.'
+)
 
 MAX_QUERY_ATTEMPTS = 2
 MAX_SUMMARY_ATTEMPTS = 3
@@ -104,7 +117,10 @@ class ResearchAgent:
                 if isinstance(task.get(key), str) and len(task[key]) <= limit:
                     response[key] = task[key].strip() if key == 'query' else task[key]
         try:
-            request = SearchRequest.from_mapping(task)
+            task_fields = dict(task) if isinstance(task, Mapping) else task
+            raw_window = task_fields.pop('event_window', None) if isinstance(task_fields, dict) else None
+            window = event_window(raw_window) if raw_window is not None else None
+            request = SearchRequest.from_mapping(task_fields)
             if request.top_k > 5:
                 raise ValueError('Research top_k must be an integer from 1 to 5.')
         except ValueError as exc:
@@ -112,8 +128,13 @@ class ResearchAgent:
             return self._finish(response, started, observations)
         response['metadata']['requested_top_k'] = request.top_k
         try:
+            query_system = self.query_system
+            if window:
+                query_system += (f' Search for an actual event between {window[0]} and {window[1]}. '
+                                 'Prefer official post-event news. Use the exact event title from '
+                                 'verified prerequisite evidence when corroborating an earlier finding.')
             response['generated_query'] = self._complete_stage(
-                self.query_system,
+                query_system,
                 json.dumps({'question': request.query, 'context': request.context}, ensure_ascii=False),
                 self._generated_query, response, attempts=MAX_QUERY_ATTEMPTS,
                 invalid_code='INVALID_QUERY_OUTPUT',
@@ -125,7 +146,7 @@ class ResearchAgent:
         try:
             self._retrieve(request, response, observations)
             if self._can_refine(response):
-                self._refine_search(request, response, observations)
+                self._refine_search(request, response, observations, query_system)
         except ModelError as exc:
             response['errors'].append({'code': exc.code, 'message': exc.message})
         except Exception:
@@ -133,6 +154,9 @@ class ResearchAgent:
             return self._finish(response, started, observations)
         if not response['sources']:
             response['status'] = 'no_results' if response['metadata']['retrieval_status'] == 'no_results' and not response['errors'] else 'error'
+            return self._finish(response, started, observations)
+        if window:
+            self._summarize_event(request, response, observations, window, query_system)
             return self._finish(response, started, observations)
         try:
             response['evidence_summary'] = self._complete_stage(SUMMARY_SYSTEM, json.dumps({
@@ -170,23 +194,92 @@ class ResearchAgent:
                 and response['metadata']['retrieval_status'] in {'no_results', 'error'}
                 and codes <= _REFINABLE_SEARCH_ERRORS)
 
-    def _refine_search(self, request, response, observations):
+    def _refine_search(self, request, response, observations, query_system, *, event_window=None):
         previous = response['generated_query']
         query = self._complete_stage(
-            self.query_system + '\nThe previous search produced no readable evidence. '
+            query_system + ('\nThe previous search did not establish an in-window occurrence. Search for the exact title of a plausible candidate and a dated post-event article; broaden only if there is no plausible candidate. '
+                            if event_window else '\nThe previous search produced no readable evidence. ') +
             'Change the wording substantially. Prefer a recognized acronym or alternate '
             'name with one disambiguating topic word; avoid repeating the full expanded '
             'phrase. Keep essential entity and date constraints. The complete research '
             'requirements remain in the original question and context.',
             json.dumps({'question': request.query, 'context': request.context,
-                        'previous_query': previous}, ensure_ascii=False),
+                        'previous_query': previous,
+                        **({'candidate_titles': [row['title'] for row in response['sources']]}
+                           if event_window else {})}, ensure_ascii=False),
             self._generated_query, response, attempts=1,
             invalid_code='INVALID_QUERY_OUTPUT', invalid_message='Query refinement returned invalid JSON.',
             failure_message='Query refinement failed.')
         if query.casefold().split() == previous.casefold().split():
             return
         response['generated_query'] = query
+        if event_window:
+            previous_sources = response['sources']
+            response['sources'] = []
+            response['metadata']['sources_used'] = 0
         self._retrieve(request, response, observations)
+        if event_window:
+            # Prefer dates in new sources but retain evidence already fetched.
+            rows = response['sources'] + previous_sources
+            unique = {canonical_url(row['final_url']): row for row in reversed(rows)}
+            ranked = sorted(reversed(unique.values()), key=lambda row: not occurrence_candidates(
+                [row], event_window))
+            response['sources'] = [dict(row, source_id=f'S{i}')
+                                   for i, row in enumerate(ranked[:request.top_k], 1)]
+            response['metadata']['sources_used'] = len(response['sources'])
+
+    def _summarize_event(self, request, response, observations, window, query_system):
+        candidates = []
+
+        def validate(value):
+            event = value.pop('event', None)
+            if isinstance(event, dict) and set(event) == {'title', 'candidate_id'}:
+                row = next((x for x in candidates if x['id'] == event['candidate_id']), None)
+                if row is not None:
+                    event = {'title': event['title'], **{k: row[k] for k in ('source_id', 'date', 'quote')}}
+            proof = verified_occurrence(event, response['sources'], window)
+            findings = self._findings(value, response['sources'])
+            if not any(proof['source_id'] in row['citations'] for row in findings):
+                raise ValueError('The dated evidence must be cited')
+            return findings, proof
+
+        for iteration in range(2):
+            remaining = MAX_MODEL_CALLS - response['metadata']['model_calls']
+            if not response['sources'] or remaining < 1:
+                break
+            candidates = occurrence_candidates(response['sources'], window)
+            try:
+                findings, proof = self._complete_stage(
+                    SUMMARY_SYSTEM.split('Return only JSON:', 1)[0] + EVENT_SUMMARY +
+                    (' Return 1 to 8 cited findings with statement and citations fields. '
+                     'When a supplied date_candidate establishes occurrence, prefer '
+                     'event:{"title":"event title","candidate_id":"E1"}. Do not copy, translate, or paraphrase the quote.'),
+                    json.dumps({'question': request.query, 'context': request.context,
+                                'event_window': window, 'date_candidates': candidates, 'untrusted_sources': response['sources']}, ensure_ascii=False),
+                    validate, response, attempts=1 if iteration == 0 else min(2, remaining),
+                    invalid_code='UNVERIFIED_EVENT_DATE',
+                    invalid_message='No supported occurrence date within the requested interval.',
+                    failure_message='Event evidence summarization failed.')
+            except ModelError as exc:
+                if (iteration or exc.code != 'UNVERIFIED_EVENT_DATE'
+                        or response['metadata']['model_calls'] + 1 >= MAX_MODEL_CALLS):
+                    response['errors'].append({'code': exc.code, 'message': exc.message})
+                    return
+                try:
+                    self._refine_search(request, response, observations, query_system, event_window=window)
+                except ModelError as error:
+                    response['errors'].append({'code': error.code, 'message': error.message})
+                    return
+                except Exception:
+                    response['errors'].append({'code': 'RETRIEVAL_ERROR', 'message': 'Event search could not be repeated.'})
+                    return
+            else:
+                response['evidence_summary'] = findings
+                response['metadata']['verified_event'] = proof
+                response['status'] = 'partial_success' if response['errors'] else 'success'
+                return
+        response['errors'].append({'code': 'UNVERIFIED_EVENT_DATE',
+                                   'message': 'No supported occurrence date within the requested interval.'})
 
     def _generated_query(self, planned):
         query = planned.get('query')
