@@ -24,7 +24,9 @@ from ..core.base_agent import MasAgent
 from ..core.runtime import AgentRuntime
 from ..llm import create_model
 from . import prompts
-from .acceptance import current_request, implementation_task
+from .acceptance import current_request, implementation_task, requested_outputs, task_tree
+from .artifacts import task_deliveries
+from .assignments import InvalidPlan
 from .coder_handoff import PlannerCoder as PlannerCoder
 from .hitl import needs_clarification
 from .worker import TaskAwareWorkforce
@@ -50,8 +52,9 @@ class PlannerMemoryAgent(MasAgent):
             return success, content, error
         try:
             raw = content.strip()
-            if raw.startswith("```json\n") and raw.endswith("```"):
-                raw = raw[8:-3].strip()
+            fenced = re.search(r"```(?:json)?\s*\r?\n(.*?)\r?\n```", raw, re.DOTALL | re.IGNORECASE)
+            if fenced:
+                raw = fenced.group(1).strip()
             parsed = schema.model_validate_json(raw)
             if hasattr(parsed, "assignments") and not parsed.assignments:
                 raise ValueError("分配列表为空")
@@ -61,7 +64,7 @@ class PlannerMemoryAgent(MasAgent):
 
 
 def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 600.0,
-                    planner_runtime: AgentRuntime | None = None) -> Workforce:
+                    planner_runtime: AgentRuntime | None = None, callbacks=None) -> Workforce:
     """workers: {agent_id: MasAgent}，描述取自 configs/agents.yaml。
 
     TODO(B)：
@@ -69,12 +72,18 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
     """
     model = model or create_model()
     configured_team = bool(planner_runtime and planner_runtime.config.prompt)
-    roster = "\n".join(f"{aid}: {worker.runtime.config.role} ({worker.runtime.config.kind}). "
-                       f"{worker.runtime.config.description}\n{worker.runtime.config.prompt}"
-                       for aid, worker in workers.items() if isinstance(worker, MasAgent))
+    configs = {aid: worker.runtime.config for aid, worker in workers.items() if isinstance(worker, MasAgent)}
+    roster = "\n".join(
+        f"{aid}: {config.role} ({config.kind}). "
+        + (f"Stage: [{config.workflow_stage}]. " if config.workflow_stage else "")
+        + f"{config.description}\n{config.prompt}"
+        for aid, config in configs.items()
+    )
     role = planner_runtime.config.prompt if planner_runtime else ""
     team_context = (f"\n{role}\nWorker roster:\n{roster}\nCurrent date: {date.today().isoformat()}. "
                     "Include the date in delegated time-sensitive research tasks.") if roster else ""
+    if any(config.workflow_stage for config in configs.values()):
+        team_context += prompts.RESEARCH_ASSESSMENT_WORKFLOW
     coordinator = ChatAgent(system_message=prompts.COORDINATOR_SYSTEM + team_context, model=model,
                             agent_id="planner-coordinator")
     task_agent = ChatAgent(system_message=prompts.TASK_AGENT_SYSTEM + team_context, model=model,
@@ -87,6 +96,7 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
         share_memory=False,
         task_timeout_seconds=task_timeout_seconds,
         graceful_shutdown_timeout=0,
+        callbacks=callbacks,
         failure_handling_config=FailureHandlingConfig(
             max_retries=2,
             enabled_strategies=[RecoveryStrategy.RETRY, RecoveryStrategy.REPLAN,
@@ -121,7 +131,8 @@ def build_workforce(workers: dict, model=None, *, task_timeout_seconds: float = 
 
 def run_task(wf: Workforce, content: str, task_id: str) -> Task:
     """同步执行一个顶层任务，返回带 result / state 的 Task。"""
-    question = needs_clarification(content, getattr(wf, "clarification_model", None))
+    clarified = "\n\n[澄清问题]\n" in content and "\n\n[用户补充]\n" in content
+    question = None if clarified else needs_clarification(content, getattr(wf, "clarification_model", None))
     if question:
         return Task(content=content, id=task_id, state=TaskState.OPEN, result=question,
                     additional_info={"status": "needs_input"})
@@ -130,13 +141,20 @@ def run_task(wf: Workforce, content: str, task_id: str) -> Task:
     try:
         for agent in planners:
             agent.current_task_id, agent.current_parent_id = task_id, None
-        task = wf.process_task(Task(content=content, id=task_id))
-        for sub in task.subtasks:
+        try:
+            task = wf.process_task(Task(content=content, id=task_id))
+        except InvalidPlan as error:
+            return Task(content=content, id=task_id, state=TaskState.FAILED, result=str(error))
+        for sub in task_tree(task):
             outcome = (sub.additional_info or {}).get("coder_result", {})
             handoff = outcome.get("handoff") or {}
             if outcome.get("status") == "needs_input" and handoff.get("target") == "human":
+                if clarified:
+                    task.state = TaskState.FAILED
+                    task.result = "补充后仍缺少必要信息：" + (handoff.get("needed_input") or handoff.get("reason") or "请重新提交完整要求。")
+                    break
                 task.state = TaskState.OPEN
-                task.result = handoff.get("needed_input") or handoff["reason"]
+                task.result = handoff.get("needed_input") or handoff.get("reason") or "请补充任务所需信息。"
                 task.additional_info = dict(task.additional_info or {}, status="needs_input")
                 break
         if (isinstance(wf, TaskAwareWorkforce) and task.state == TaskState.DONE
@@ -150,6 +168,33 @@ def run_task(wf: Workforce, content: str, task_id: str) -> Task:
             else:
                 task.state = TaskState.FAILED
                 task.result = "未验证新功能：没有交付同时具有源码变更和通过测试的实现子任务。\n" + (task.result or "")
+        if isinstance(wf, TaskAwareWorkforce) and task.state == TaskState.DONE:
+            req_text = current_request(content, include_clarification=True)
+            required = requested_outputs(req_text)
+            delivered_paths = {record['path'] for _, record, _ in task_deliveries(
+                task, getattr(wf, 'artifact_workers', {}))}
+            if required:
+                missing = sorted(required - delivered_paths)
+                if missing:
+                    task.state = TaskState.FAILED
+                    task.result = "缺少本轮指定交付文件：" + "、".join(missing) + "\n" + (task.result or "")
+            elif (re.search(r"\bHTML\b|网页(?:版)?(?:幻灯片|演示)", req_text, re.I)
+                  and any(".html" in rt.config.artifact_formats
+                          for rt in getattr(wf, 'artifact_workers', {}).values())
+                  and not any(p.lower().endswith(".html") for p in delivered_paths)):
+                task.state = TaskState.FAILED
+                task.result = "缺少本轮要求的 HTML 交付文件。\n" + (task.result or "")
+        if isinstance(wf, TaskAwareWorkforce) and task.state == TaskState.FAILED:
+            gaps = [sub for sub in task.subtasks if (sub.additional_info or {}).get('research_gap')]
+            gap_ids = {sub.id for sub in gaps}
+            delivery = list(task_deliveries(task, getattr(wf, 'artifact_workers', {}))) if gaps else []
+            required = requested_outputs(current_request(content, include_clarification=True))
+            if delivery and all(sub.state == TaskState.DONE or sub.id in gap_ids for sub in task.subtasks) and required <= {
+                record['path'] for _, record, _ in delivery
+            }:
+                task.additional_info = dict(task.additional_info or {}, status="partial")
+                missing_evidence = "、".join(sub.content.splitlines()[0][:120] for sub in gaps)
+                task.result = f"已基于可核实证据生成部分交付。仍缺少证据：{missing_evidence}\n\n{task.result or ''}"
         return task
     finally:
         for agent, old_task, old_parent in previous:

@@ -29,24 +29,26 @@ class CodeTools(MasToolkit):
             return {"ok": True, "path": rel, "content": text[:20000], "truncated": len(text) > 20000}
         return self.session.invoke("read_code", {"path": path}, read)
 
-    def list_code(self, path: str = ".") -> dict:
+    def list_code(self, path: str | None = ".") -> dict:
         """列出目录的直接子项，不暴露 .git 等内部目录。
 
         Args:
-            path: 工作区相对目录。
+            path: 工作区相对目录，默认为当前根目录 "."。
         """
+        target = path or "."
+
         def listing():
-            full = self.rt.workspace.resolve(path)
+            full = self.rt.workspace.resolve(target)
             rel = full.relative_to(self.rt.workspace.root)
             if any(is_internal_part(p) or p.startswith(".env") for p in rel.parts):
                 raise ValueError("不能列出内部目录")
             items = [p.name + ("/" if p.is_dir() else "") for p in full.iterdir()
                      if not is_internal_part(p.name) and not p.name.startswith(".env")]
             return {"ok": True, "files": sorted(items)[:200]}
-        return self.session.invoke("list_code", {"path": path}, listing)
+        return self.session.invoke("list_code", {"path": target}, listing)
 
     def write_code(self, path: str, code: str) -> dict:
-        """写入源码、文本配置或 .md / .txt，并使先前测试证据失效。
+        """写入源码、文本配置或 .md / .txt / .html，并使先前测试证据失效。
 
         Args:
             path: 工作区相对路径，例如 src/main.py。
@@ -60,6 +62,25 @@ class CodeTools(MasToolkit):
             self.session.test_fingerprint = None
             return {"ok": True, "path": rel, "bytes": len(code.encode("utf-8"))}
         return self.session.invoke("write_code", {"path": path}, write)
+
+    def append_code(self, path: str, code: str) -> dict:
+        """向已有文件末尾追加内容，适合分段写入较长的 .html / .md 文件。
+
+        Args:
+            path: 工作区相对路径。
+            code: 要追加的 UTF-8 内容。
+        """
+        def append():
+            full, rel = code_path(self.rt, path)
+            existing = full.read_text(encoding="utf-8") if full.is_file() else ""
+            combined = existing + code
+            raw_len = len(combined.encode("utf-8"))
+            if raw_len > 1_000_000:
+                raise ValueError("写入文件超过 1MB")
+            self.rt.workspace.write_text(rel, combined)
+            self.session.test_fingerprint = None
+            return {"ok": True, "path": rel, "bytes": raw_len}
+        return self.session.invoke("append_code", {"path": path}, append)
 
     def run_code(self, path: str, arguments: list[str] | None = None, timeout: int = 60) -> dict:
         """在沙箱运行 Python 文件，参数不经过 shell。

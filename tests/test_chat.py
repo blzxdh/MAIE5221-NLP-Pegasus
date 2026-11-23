@@ -180,4 +180,31 @@ def test_group_result_with_subtask_json_is_readable(tmp_path):
     text = format_result_text(raw)
     assert "【t-1.1】" in text and "3.13 有新 REPL [S1]" in text and "docs.python.org" in text
     assert "【t-1.2】\n已写入 notes/py313.md" in text and "schema_version" not in text
+    worker_result = json.dumps({"content": "已核对 brief.md", "failed": False}, ensure_ascii=False)
+    assert format_result_text(json.dumps(worker_result)) == "已核对 brief.md"
+    assert format_result_text(json.dumps({"content": worker_result})) == "已核对 brief.md"
     assert format_result_text("普通文本") == "普通文本"
+
+
+def test_legacy_empty_coder_summary_uses_readable_receipts():
+    from mas.orchestration.chat import format_result_text
+
+    raw = json.dumps({'agent_id': 'release', 'success': True, 'summary': '',
+                      'artifacts': [{'path': 'dashboard.py', 'sha256': 'hidden'}],
+                      'tests': {'summary': '26 passed'}})
+    text = format_result_text(raw)
+    assert 'dashboard.py' in text and '26 passed' in text
+    assert 'sha256' not in text and 'hidden' not in text
+
+
+def test_group_result_unwraps_fenced_worker_envelope():
+    from mas.orchestration.chat import format_result_text
+
+    envelope = json.dumps({"content": "已保存并回读 presentation_brief.md", "failed": False}, ensure_ascii=False)
+    fenced = f"```json\n{envelope}\n```"
+    result = json.dumps({"success": True, "summary": fenced}, ensure_ascii=False)
+    assert format_result_text(f"--- Subtask t-1.1 Result ---\n{result}") == (
+        "【t-1.1】\n已保存并回读 presentation_brief.md"
+    )
+    example = '```json\n{"content": "示例"}\n```'
+    assert format_result_text(example) == example

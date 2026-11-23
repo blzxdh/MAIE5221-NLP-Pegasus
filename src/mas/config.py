@@ -51,6 +51,7 @@ class AgentConfig:
     required_tools: list[str] = field(default_factory=lambda: ["run_tests"])
     artifact_formats: list[str] = field(default_factory=list)
     require_code_changes: bool = False
+    workflow_stage: str | None = None
 
     def __post_init__(self):
         self.kind = self.kind or self.agent_id
@@ -60,6 +61,8 @@ class AgentConfig:
             raise ValueError(f"未知的角色实现：{self.kind}")
         if set(self.artifact_formats) - {".md", ".txt", ".html"}:
             raise ValueError("artifact_formats 只接受 .md、.txt、.html")
+        if self.workflow_stage not in {None, "research", "assessment", "delivery"}:
+            raise ValueError("workflow_stage 只接受 research、assessment、delivery")
 
 
 @dataclass

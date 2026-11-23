@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pegasus</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">P</span>
+      <span class="brand-name">Pegasus</span>
+    </div>
+    <div id="mode" class="mode" role="status"><span class="mode-dot" aria-hidden="true"></span>连接中</div>
+  </header>
+
+  <main class="layout">
+    <section class="panel conversation" aria-labelledby="conversation-title">
+      <div class="panel-heading">
+        <div class="heading-main">
+          <h1 id="conversation-title">协作会话</h1>
+          <div id="team" class="team-pills">Planner · Coder · Filer</div>
+        </div>
+        <label class="recipient">
+          <span>发送给</span>
+          <select id="target"><option value="">团队群聊</option></select>
+        </label>
+      </div>
+
+      <div id="chat" class="chat" role="log" aria-live="polite" aria-label="任务消息" tabindex="0">
+        <div id="empty" class="empty">
+          <div class="empty-mark" aria-hidden="true">✦</div>
+          <h2>开始一个任务</h2>
+          <button id="example" class="btn-secondary" type="button">填入示例</button>
+        </div>
+        <div id="messages" class="messages"></div>
+      </div>
+
+      <form id="composer" class="composer">
+        <p id="prompt-tip" class="form-tip" hidden>请回复补充信息</p>
+        <div class="composer-box">
+          <label class="sr-only" for="message">任务或补充信息</label>
+          <textarea id="message" maxlength="20000" rows="3" placeholder="输入任务…"></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <label class="file-label" title="导入本地文本文件">
+                <span class="file-icon" aria-hidden="true">+</span>
+                <span>导入文本</span>
+                <input id="import" type="file" accept=".txt,.md,.json,.jsonl,.csv" class="sr-only" aria-label="导入文本">
+              </label>
+            </div>
+            <button class="btn-primary" id="send" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
+          </div>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+      </form>
+    </section>
+
+    <aside class="rail" aria-label="任务执行详情">
+      <section class="panel rail-panel rail-execution" aria-labelledby="execution-title">
+        <div class="section-head">
+          <h2 id="execution-title">执行进度</h2>
+          <time id="elapsed" class="elapsed-badge" hidden></time>
+        </div>
+        <div id="run-status" class="run-status" role="status" data-phase="ready">
+          <span class="status-dot" aria-hidden="true"></span>等待任务
+        </div>
+        <div class="rail-scroll" id="execution-scroll" tabindex="0" aria-label="执行进度详情">
+          <div id="approvals" class="approvals"></div>
+          <ol id="tasks" class="tasks"></ol>
+          <p id="tasks-empty" class="muted empty-hint">暂无任务</p>
+        </div>
+      </section>
+
+      <section class="panel rail-panel rail-files" aria-labelledby="files-title">
+        <div class="section-head">
+          <div class="section-title-group">
+            <h2 id="files-title">会话文件</h2>
+            <span id="files-count" class="count-badge" hidden>0</span>
+          </div>
+        </div>
+        <div class="rail-scroll" tabindex="0" aria-label="文件列表">
+          <p id="files-empty" class="muted empty-hint">暂无文件</p>
+          <ul id="files" class="files"></ul>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="preview" class="preview-dialog">
+    <div class="dialog-head">
+      <div class="dialog-title-wrap">
+        <h2 id="preview-title"></h2>
+        <span id="preview-meta" class="dialog-meta"></span>
+      </div>
+      <div class="dialog-actions">
+        <button id="preview-copy" class="btn-secondary" type="button">复制</button>
+        <a id="preview-download" class="btn-secondary" download hidden>下载</a>
+        <form method="dialog"><button class="btn-secondary" type="submit">关闭</button></form>
+      </div>
+    </div>
+    <div id="preview-text" class="preview-body markdown"></div>
+    <p id="preview-limit" class="preview-limit muted" hidden>仅预览开头部分，可点击右上角下载完整文件。</p>
+  </dialog>
+</body>
+</html>

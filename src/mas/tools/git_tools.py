@@ -135,7 +135,9 @@ class GitTools(MasToolkit):
                 "-c", "commit.gpgsign=false", "commit", "-m", message,
             ]))
             sha = self._checked(self._git(repo, ["rev-parse", "HEAD"])).strip()
-            return {"ok": True, "commit_sha": sha, "worktree_fingerprint": fingerprint(snapshot(self.rt))}
+            subject = self._checked(self._git(repo, ["show", "-s", "--format=%s", sha])).strip()
+            return {"ok": True, "commit_sha": sha, "message": subject,
+                    "worktree_fingerprint": fingerprint(snapshot(self.rt))}
         return self.session.invoke("git_commit", {"repo": repo, "message": message}, commit)
 
     def _target(self, url: str, repo: str) -> tuple[str, bool]:

@@ -17,11 +17,13 @@ import time
 
 from ..config import ALLOWED_DOC_SUFFIXES
 from ..core.toolkit import MasToolkit
+from ..core.task_context import worker_task
 from ..sandbox.policy import Action
 from ..sandbox.workspace import SandboxViolation
 
 #: 备份目录（相对工作区根），目录结构与被备份文件一致，例如 notes/a.md -> .backup/notes/a.md
 BACKUP_DIR = ".backup"
+HANDOFF_DIR = ".handoff"
 
 #: 单个文档允许的最大字节数，防止模型一次写入超大内容
 MAX_DOC_BYTES = 1_000_000
@@ -50,6 +52,8 @@ class DocFileTools(MasToolkit):
         """
         target = self.rt.workspace.resolve(path)
         relative = target.relative_to(self.rt.workspace.root)
+        if any(parts and parts[0].casefold() == HANDOFF_DIR for parts in (Path(path).parts, relative.parts)):
+            raise SandboxViolation(f"{HANDOFF_DIR}/ 是只读交接目录：{path}")
         # 所有平台统一保留该目录名，兼容 macOS / Windows 的大小写不敏感卷。
         if relative.parts and relative.parts[0].casefold() == BACKUP_DIR.casefold():
             raise SandboxViolation(f"{BACKUP_DIR}/ 是自动备份目录，不允许写入、修改或删除：{path}")
@@ -103,9 +107,15 @@ class DocFileTools(MasToolkit):
         """
         try:
             self._check_suffix(path)
-            if not self.rt.workspace.exists(path):
-                return f"ERROR: 文件不存在：{path}"
-            text = self.rt.workspace.read_text(path)
+            if path.startswith(f"{HANDOFF_DIR}/"):
+                identity = worker_task.get()
+                text = dict(identity.documents).get(path) if identity else None
+                if text is None:
+                    return f"ERROR: 本任务没有交接文件：{path}"
+            else:
+                if not self.rt.workspace.exists(path):
+                    return f"ERROR: 文件不存在：{path}"
+                text = self.rt.workspace.read_text(path)
             if max_chars > 0 and len(text) > max_chars:
                 return (
                     f"{text[:max_chars]}\n\n"

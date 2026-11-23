@@ -22,11 +22,21 @@ from typing import Callable
 
 from ..config import runs_dir
 from ..core.task_context import TaskIdentity, worker_task
+from .acceptance import file_names, requested_outputs
+from .artifacts import prior_deliveries, task_deliveries
 
 _MENTION = re.compile(r"@(\w+)")
 HUMAN = "human"
 GROUP_CONTEXT_MESSAGES = 6
 CONTEXT_CHARS = 500
+_FOLLOW_UP = re.compile(r'\b(?:revise|edit|update|shorten|expand|translate)\b.{0,40}'
+                        r'\b(?:previous|last|existing|it|that|the (?:file|draft|report))\b'
+                        r'|\bmake\s+it\s+(?:shorter|longer|clearer)\b'
+                        r'|\b(?:extend|build on|add to)\s+(?:the\s+|our\s+|this\s+)?[^.!?\n]{0,55}'
+                        r'\b(?:system|app|application|dashboard|project|implementation)\b'
+                        r'|(?:继续|修改|改写|润色|缩短|扩写|翻译|扩展|在).{0,20}'
+                        r'(?:上一轮|上一版|刚才|刚刚|现有|这份|那份)', re.I)
+_REVISION = re.compile(r'\b(?:revise|edit|update|overwrite|append)\b|改写|修订|更新|编辑|覆盖|追加|修改', re.I)
 HELP = (
     "用法：\n"
     "  @searcher 内容       私聊某个 agent（可同时 @ 多个，分别私聊）\n"
@@ -63,12 +73,14 @@ class ChatReply:
     task_id: str | None = None
     duration_s: float | None = None
     subtasks: list[dict] = field(default_factory=list)
+    artifacts: list[dict] | None = None
+    status: str | None = None
 
     def render(self) -> str:
         if self.channel == "system":
             return self.content
         where = "群聊" if self.channel == "group" else "私聊"
-        status = {True: "完成", False: "失败", None: "未验证"}[self.success]
+        status = "部分交付" if self.status == "partial" else {True: "完成", False: "失败", None: "未验证"}[self.success]
         lines = [f"[{where}] {self.sender}（{status}" + (f"，{self.duration_s:.1f}s）" if self.duration_s is not None else "）")]
         for sub in self.subtasks:
             lines.append(f"  - 子任务 {sub['id']} → {sub['worker']}：{sub['state']}")
@@ -98,6 +110,7 @@ def _format_research(result: dict) -> str:
 
 
 _SUBTASK_HEADER = re.compile(r"^--- Subtask (\S+) Result ---\s*$", re.M)
+_JSON_FENCE = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
 
 
 def format_result_text(raw) -> str:
@@ -109,10 +122,21 @@ def format_result_text(raw) -> str:
         for sub_id, body in zip(parts[1::2], parts[2::2]):
             blocks.append(f"【{sub_id}】\n{format_result_text(body.strip())}")
         return "\n\n".join(blocks)
+    fenced = _JSON_FENCE.fullmatch(text.strip())
     try:
-        payload = json.loads(text)
+        payload = json.loads(fenced[1] if fenced else text)
     except (TypeError, ValueError):
         return text
+    is_coder = (isinstance(payload, dict) and isinstance(payload.get("artifacts"), list)
+                and isinstance(payload.get("agent_id"), str) and type(payload.get("success")) is bool)
+    if fenced and not is_coder and not (
+        isinstance(payload, dict)
+        and isinstance(payload.get("content"), str)
+        and isinstance(payload.get("failed"), bool)
+    ):
+        return text
+    if isinstance(payload, str) and payload.lstrip().startswith("{"):
+        return format_result_text(payload)
     if isinstance(payload, dict) and "content" in payload and "failed" in payload:
         return format_result_text(payload["content"])
     if isinstance(payload, dict):
@@ -121,7 +145,13 @@ def format_result_text(raw) -> str:
         summary = payload.get("summary") or payload.get("content")
         if summary:
             error = payload.get("error")
-            return f"{summary}\n错误：{error}" if error and payload.get("success") is not True else str(summary)
+            content = format_result_text(summary) if isinstance(summary, str) else str(summary)
+            return f"{content}\n错误：{error}" if error and payload.get("success") is not True else content
+        if is_coder:
+            from ..agents.coder_models import coder_summary
+
+            return coder_summary(payload["artifacts"], payload.get("tests"),
+                                 success=payload["success"], error=payload.get("error"))
     return text
 
 
@@ -185,6 +215,8 @@ class ChatRouter:
         self.context_messages = context_messages
         self.history: list[dict] = []
         self.pending_task: tuple[str, str, str] | None = None
+        self._last_deliveries: list[tuple] = []
+        self._pending_deliveries: list[tuple] = []
 
     @property
     def log_path(self) -> Path:
@@ -215,8 +247,12 @@ class ChatRouter:
         if not msg.body:
             return [ChatReply("system", "system", "消息内容为空。")]
         if msg.is_group:
-            return [self._group(msg.body)]
-        return [self._private(target, msg.body) for target in msg.targets]
+            return [self.send(msg.body)]
+        return [self.send(msg.body, target) for target in msg.targets]
+
+    def send(self, body: str, target: str | None = None) -> ChatReply:
+        """Send literal text to a selected recipient without parsing CLI shortcuts."""
+        return self._group(body) if target is None else self._private(target, body)
 
     def _private(self, agent_id: str, body: str) -> ChatReply:
         channel = f"private:{agent_id}"
@@ -253,23 +289,56 @@ class ChatRouter:
         if pending:
             _, original, question = pending
             prompt = f"{original}\n\n[澄清问题]\n{question}\n\n[用户补充]\n{body}"
+        saved_prompt = prompt
+        referenced = set(file_names(body))
+        if not _REVISION.search(body):
+            referenced -= requested_outputs(body)
+        follow_up = bool(_FOLLOW_UP.search(body))
+        deliveries = self._pending_deliveries if pending else [
+            (sub, record) for sub, record in self._last_deliveries
+            if referenced.intersection({record['path'], Path(record['path']).name}) or follow_up
+        ]
+        if deliveries:
+            refs = [{"task_id": sub.id, "role": record["agent"], "file": record["path"]}
+                    for sub, record in deliveries]
+            # Keep this block outside the current request so prior filenames
+            # don't become mandatory outputs of the new turn.
+            if "[当前请求]" not in prompt:
+                prompt = f"[当前请求]\n{prompt}"
+            prompt = f"[已验收的前置文件]\n{json.dumps(refs, ensure_ascii=False)}\n\n{prompt}"
         start = time.time()
         subtasks = []
         awaiting = False
+        artifacts = []
+        outcome_status = None
+        token = prior_deliveries.set(tuple({sub.id: sub for sub, _ in deliveries}.values()))
         try:
             task = self._run_task(self.workforce, prompt, task_id)
             state = str(getattr(task, "state", ""))
             content = format_result_text(getattr(task, "result", "")) or f"任务结束，状态：{state}"
-            awaiting = (getattr(task, "additional_info", None) or {}).get("status") == "needs_input"
-            success = state.endswith("DONE") if state and not awaiting else None
+            outcome_status = (getattr(task, "additional_info", None) or {}).get("status")
+            awaiting = outcome_status == "needs_input"
+            success = state.endswith("DONE") if state and outcome_status not in {"needs_input", "partial"} else None
             subtasks = _subtask_rows(task, self.workforce)
+            delivered = [(sub, record) for sub, record, _ in task_deliveries(
+                task, getattr(self.workforce, "artifact_workers", {}))]
+            artifacts = [record for _, record in delivered]
+            if success:
+                self._last_deliveries = delivered or self._last_deliveries
+            if awaiting:
+                self._pending_deliveries = [*deliveries, *delivered]
         except Exception as error:
             content, success = f"{type(error).__name__}: {error}", False
-        self.pending_task = (task_id, prompt, content) if awaiting else None
-        reply = ChatReply("planner", "group", content, success, task_id, round(time.time() - start, 3), subtasks)
+        finally:
+            prior_deliveries.reset(token)
+        if not awaiting:
+            self._pending_deliveries = []
+        self.pending_task = (task_id, saved_prompt, content) if awaiting else None
+        reply = ChatReply("planner", "group", content, success, task_id, round(time.time() - start, 3), subtasks,
+                          artifacts, outcome_status)
         self._log("planner", "group", content, task_id=task_id, success=success,
                   duration_s=reply.duration_s, subtasks=subtasks or None,
-                  status="needs_input" if awaiting else None)
+                  status=outcome_status)
         return reply
 
     def _command(self, text: str) -> ChatReply:

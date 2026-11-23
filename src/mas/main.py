@@ -18,7 +18,8 @@ from contextlib import ExitStack, contextmanager
 from dotenv import load_dotenv
 
 
-def _build_system(approval_fn=None, *, backend: str = "docker", settings=None, data_root=None, model=None):
+def _build_system(approval_fn=None, *, backend: str = "docker", settings=None, data_root=None,
+                  model=None, callbacks=None):
     from .agents import BUILDERS
     from .config import load_settings
     from .core import AgentRuntime
@@ -51,6 +52,8 @@ def _build_system(approval_fn=None, *, backend: str = "docker", settings=None, d
         model = model or create_model()
         workers = {aid: BUILDERS[kind or aid](runtimes[aid], model=model) for aid, kind in worker_kinds.items()}
         wf_options = {"planner_runtime": runtimes[planners[0]]} if planners else {}
+        if callbacks is not None:
+            wf_options["callbacks"] = callbacks
         workforce = build_workforce(workers, model=model, **wf_options)
         # 成功后由 _managed_system 接管生命周期。
         cleanup.pop_all()
@@ -93,16 +96,22 @@ def cmd_chat(args) -> None:
 
 
 def cmd_eval(args) -> None:
-    from .eval.harness import load_tasks, run_eval
+    from .eval.harness import check_expectation, load_tasks, run_eval
     from .orchestration.hitl import console_approval
     from .orchestration.planner import run_task
 
     with _managed_system(console_approval, backend=args.backend) as (_, wf):
-        def run_fn(task_id: str, text: str):
-            t = run_task(wf, text, task_id)
-            return str(t.state).endswith("DONE"), t.result
+        latest = None
 
-        print(json.dumps(run_eval(load_tasks(args.tasks), run_fn), ensure_ascii=False, indent=2))
+        def run_fn(task_id: str, text: str):
+            nonlocal latest
+            latest = run_task(wf, text, task_id)
+            return str(latest.state).endswith("DONE"), latest.result
+
+        def verify(expect):
+            return check_expectation(expect, latest, getattr(wf, 'artifact_workers', {}))
+
+        print(json.dumps(run_eval(load_tasks(args.tasks), run_fn, verify=verify), ensure_ascii=False, indent=2))
 
 
 def cmd_filer(args) -> None:
@@ -150,6 +159,8 @@ def cmd_coder(args) -> None:
 
 def main() -> None:
     from pathlib import Path
+    from .web_ui import cmd_ui
+
     load_dotenv()
     p = argparse.ArgumentParser(prog="mas")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -157,6 +168,19 @@ def main() -> None:
     ch = sub.add_parser("chat", help="交互模式：@agent 私聊，不带 @ 为群聊")
     ch.add_argument("--team", type=Path, help="从 YAML 加载团队角色及工具配置")
     ch.set_defaults(fn=cmd_chat)
+    ui = sub.add_parser("ui", help="打开本地网页任务台")
+    ui.add_argument("--port", type=int, default=8765)
+    team_source = ui.add_mutually_exclusive_group()
+    team_source.add_argument("--demo", action="store_true", help="运行离线示例")
+    team_source.add_argument("--team", type=Path, help="团队 YAML，默认使用课堂演示团队")
+    team_source.add_argument("--scenario", type=Path, metavar="角色说明.md", help="从课程角色说明直接组队")
+    ui.add_argument("--allow-search", action="store_true", help="启用场景内的网页检索，默认用 DeepSeek Search")
+    ui.add_argument("--search-provider", choices=("ddgs", "deepseek"),
+                    help="启用网页检索并选择检索服务，可与模型服务独立设置")
+    ui.add_argument("--env-file", type=Path, help="从指定的本地文件读取模型配置")
+    ui.add_argument("--provider", choices=("deepseek", "hkgai"), help="覆盖环境中的模型服务选择")
+    ui.add_argument("--no-browser", action="store_true", help="启动任务台时不自动打开浏览器")
+    ui.set_defaults(fn=cmd_ui)
     r = sub.add_parser("run")
     r.add_argument("task")
     r.set_defaults(fn=cmd_run)
@@ -176,6 +200,8 @@ def main() -> None:
         command.add_argument("--backend", choices=("docker", "local"), default="docker",
                              help="默认 docker；local 仅供可信代码调试，没有文件系统或网络隔离")
     args = p.parse_args()
+    if args.cmd == "ui" and (args.allow_search or args.search_provider) and not args.scenario:
+        ui.error("--allow-search 和 --search-provider 需要同时指定 --scenario")
     args.fn(args)
 
 

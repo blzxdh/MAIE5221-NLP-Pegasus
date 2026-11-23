@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -83,12 +85,110 @@ def test_filer_rejects_write_task_without_tool_call(filer):
     assert ok is False and "没有调用" in error
 
 
-def test_filer_accepts_write_task_with_tool_call(filer):
+@pytest.mark.parametrize('path,expected', [('notes/py313.md', True), ('notes/other.md', False)])
+def test_filer_requires_requested_path_with_tool_call(filer, path, expected):
     filer._request_text = "create notes/py313.md with the feature list"
+    filer.runtime.workspace.write_text(path, "# Feature list")
+    call = tool_call("write_file")
+    call.args = {"path": path}
     ok, _, error = filer.judge_success(
-        reply("已写入 notes/py313.md", [tool_call("write_file")]), None
+        reply(f"已写入 {path}", [call]), None
     )
+    assert ok is expected
+    assert (error is None) is expected
+
+
+def test_report_saved_in_working_directory_is_a_file_mutation(filer):
+    filer._request_text = "Deliver a markdown news report saved in the working directory as a .md file."
+    ok, _, error = filer.judge_success(reply("Saved the article.", [tool_call("write_file")]), None)
     assert ok is True and error is None
+
+
+def test_filer_can_choose_file_name_when_only_an_example_is_given(filer):
+    filer._request_text = "将报道保存为 Markdown 文件（如 report.md）并回读。"
+    filer.runtime.workspace.write_text('campus-news.md', '# Campus news')
+    call = tool_call("write_file")
+    call.args = {"path": "campus-news.md"}
+    ok, _, error = filer.judge_success(reply('已保存 campus-news.md', [call]), None)
+    assert ok is True and error is None
+
+
+def test_filer_accepts_verified_write_after_an_unrelated_read_error(filer):
+    filer._request_text = "Write the report in the working directory."
+    filer.runtime.workspace.write_text('report.md', '# Checked')
+    wrong = tool_call('read_file', 'ERROR: only Markdown supported')
+    wrong.args = {'path': 'implementation.py'}
+    write = tool_call('write_file')
+    write.args = {'path': 'report.md'}
+    assert filer.judge_success(reply('Saved.', [wrong, write]), None)[0] is True
+    assert filer.judge_success(reply('Saved.', [write, wrong]), None)[0] is False
+
+
+def test_filer_retry_revalidates_bytes_written_by_the_same_task(filer):
+    from mas.core.task_context import TaskIdentity, worker_task
+
+    filer._request_text = "Write and save report.md."
+    token = worker_task.set(TaskIdentity('deliver', 'group', filer._request_text))
+    try:
+        filer.runtime.workspace.write_text('report.md', '# Checked')
+        write = tool_call('write_file')
+        write.args = {'path': 'report.md'}
+        episode = filer.runtime.memory.start_episode(filer._request_text, 'deliver')
+        filer._after(episode, reply('Saved.', [write, tool_call('read_file', 'ERROR: earlier attempt incomplete')]))
+        read = tool_call('read_file', '# Checked')
+        read.args = {'path': 'report.md'}
+        assert filer.judge_success(reply('Read back.', [read]), None)[0] is True
+        filer.runtime.workspace.write_text('report.md', '# Another version')
+        assert filer.judge_success(reply('Read back.', [read]), None)[0] is False
+    finally:
+        worker_task.reset(token)
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-date', 'existing-file', 'outside-workspace'])
+def test_worker_recovers_an_editor_reply_that_never_used_file_tools(filer, case):
+    from mas.core.task_context import TaskIdentity, worker_task
+    from scripts.smoke_coder import ScriptedCoderModel
+
+    source = 'https://example.org/forum'
+    path = '../article.md' if case == 'outside-workspace' else 'news/article.md'
+    day = '2025-10-01' if case == 'wrong-date' else '2026-06-18'
+    article = f'# Forum\n\nThe forum was held on {day}. [Source]({source})\n\n## Short version\nCampus forum.'
+    if case == 'existing-file':
+        filer.runtime.workspace.write_text(path, 'Keep the existing article.')
+
+    class RecoverableEditor(ScriptedCoderModel):
+        def _run(self, messages, response_format=None, tools=None):
+            response = super()._run(messages, response_format, tools)
+            if self.calls == 1:
+                assert any(tool['function']['name'] == 'write_file' for tool in tools)
+                content = 'Let me first check the workspace state, then write and verify the article file.'
+            else:
+                assert not tools
+                content = json.dumps({'path': path, 'content': article})
+            response.choices[0].message.content = content
+            return response
+
+    agent = build_filer(filer.runtime, model=RecoverableEditor([None, None]))
+    agent.enforce_worker_result = True
+    event = {'title': 'Forum', 'date': '2026-06-18', 'source_url': source}
+    request = 'Write and save the report as news/article.md.'
+    token = worker_task.set(TaskIdentity('article', 'news', request,
+                                        ('2025-11-22', '2026-11-22'), (event,)))
+    try:
+        response = asyncio.run(agent.astep(request))
+    finally:
+        worker_task.reset(token)
+
+    success = case == 'valid'
+    assert response.info['task_outcome']['success'] is success
+    assert response.msg.parsed.failed is not success
+    if success:
+        assert filer.runtime.workspace.read_text(path) == article
+        assert [call['tool'] for call in response.info['tool_results']] == ['write_file', 'read_file']
+    elif case == 'existing-file':
+        assert filer.runtime.workspace.read_text(path) == 'Keep the existing article.'
+    else:
+        assert not filer.runtime.workspace.exists('news/article.md')
 
 
 def test_directory_only_task_does_not_require_a_file_mutation(filer):
@@ -116,6 +216,27 @@ def test_worker_cannot_pass_a_file_write_with_only_mkdir(filer):
     assert filer.runtime.workspace.resolve("archive").is_dir()
     assert not filer.runtime.workspace.exists("archive/report.md")
     assert filer.runtime.memory.list_episodes()[-1].success is False
+
+
+def test_worker_can_deliver_a_dated_report_from_supplied_material(filer):
+    from camel.tasks import Task
+    from camel.tasks.task import TaskState
+    from mas.orchestration.worker import TaskAwareWorker
+    from scripts.smoke_coder import ScriptedCoderModel
+
+    notice = 'The university hosted its campus workshop on 18 June 2026.'
+    path = 'report.md'
+    article = f'# Workshop\n\n{notice}'
+    model = ScriptedCoderModel([('write_file', {'path': path, 'content': article}),
+                               ('read_file', {'path': path}), None])
+    agent = build_filer(filer.runtime, model=model)
+    agent.enforce_worker_result = True
+    worker = TaskAwareWorker('editor', agent, use_agent_pool=False)
+    worker.artifact_workers = {worker.node_id: filer.runtime}
+    parent = Task(id='report', content=f'Write about the recent event using only this supplied notice: {notice}')
+    task = Task(id='report.1', content=f'Write the report to {path}.', parent=parent)
+    assert asyncio.run(worker._process_task(task, [])) == TaskState.DONE
+    assert filer.runtime.workspace.read_text(path) == article
 
 
 def test_filer_read_only_task_without_evidence_is_unverified(filer):

@@ -3,12 +3,14 @@
 from collections.abc import Mapping
 import json
 import inspect
+from itertools import zip_longest
 import math
 import re
 from time import perf_counter
+from urllib.parse import urlsplit
 
 from .models import SearchRequest
-from .event_dates import event_window, occurrence_candidates, verified_occurrence
+from .event_dates import event_source_key, event_window, occurrence_candidates, verified_occurrence
 from .diagnostics import public_backend_diagnostics, safe_error_message
 from .ranking import canonical_url
 from .research_model import CamelResearchModel, ModelError
@@ -21,9 +23,12 @@ EVENT_SUMMARY = (
     '"quote":"verbatim source excerpt including the full date","source_id":"S1"}. '
     'Prefer official, post-event coverage. The quote must describe the actual event date '
     'and identify the event; a page publication date or a future announcement is not proof. '
+    'If a candidate is labeled date_basis=publication, it can establish only the public announcement itself. '
+    'Name that announcement as the selected event and distinguish it from any planned implementation. '
     'Prefer a source whose headline and text explicitly say the event took place. '
     'For an event spanning multiple dates use its start date. The evidence_summary must focus on the selected event. When a verified prerequisite '
     'identifies an event, keep that same event title verbatim and corroborate the date rather than switching topics. '
+    'Rechecking the same source from a prerequisite is not independent corroboration. '
     'If no source supports a qualifying event, return an empty evidence_summary and event:null.'
 )
 
@@ -61,6 +66,18 @@ SUMMARY_SYSTEM = (
     'mention conflicting evidence or limits where relevant, and avoid claims the '
     'supplied text does not support. Citations identify sources, not independent fact checks.'
 )
+
+FACT_CHECK_SYSTEM = SUMMARY_SYSTEM.split('Return only JSON:', 1)[0] + (
+    'Use primary evidence: the original study/data or a formal statement from the organization involved. '
+    'Cite only pages that directly support each finding. Omit aggregators, author profiles, and claims known only '
+    'from second-hand reporting. State the scope, sample, and limitations when the source provides them. '
+    'Do not add statistics when the fetched excerpt does not contain them. '
+    'Return only JSON: {"findings":[{"statement":"a bounded finding","source_id":"S1",'
+    '"quote":"short verbatim excerpt","kind":"study"}]}. Kind may be "study" or "official". '
+    'Use up to eight findings. Return an empty list if there is no primary evidence.'
+)
+_INDEX_PATH = re.compile(r'/(?:authors?|people|profiles?|tags?|categories|search)(?:/|$)', re.I)
+_PERCENTAGE = re.compile(r'\d+(?:[.,]\d+)?\s*[%％]')
 
 
 def _json_object(text):
@@ -100,7 +117,7 @@ class ResearchAgent:
         self.retriever = retriever if retriever is not None else RetrievalAgent(
             max_chars=4000, candidate_limit=10, history=history)
 
-    def run(self, task):
+    def run(self, task, *, reference_sources=(), reference_event=None, fact_check=False):
         started = perf_counter()
         observations = []
         response = {
@@ -131,8 +148,13 @@ class ResearchAgent:
             query_system = self.query_system
             if window:
                 query_system += (f' Search for an actual event between {window[0]} and {window[1]}. '
-                                 'Prefer official post-event news. Use the exact event title from '
-                                 'verified prerequisite evidence when corroborating an earlier finding.')
+                                 'Prefer official post-event news with a date of occurrence in the article. '
+                                 'Use a broad topic and institution for open story selection; do not settle '
+                                 'on a specific event name based on wording examples. When corroborating '
+                                 'an earlier finding, use the exact event title from verified prerequisite evidence.')
+            elif fact_check:
+                query_system += (' Prefer original research or official documentation. Look for the published paper, '
+                                 'DOI, author preprint, original dataset, or official guidance for the claim.')
             response['generated_query'] = self._complete_stage(
                 query_system,
                 json.dumps({'question': request.query, 'context': request.context}, ensure_ascii=False),
@@ -144,19 +166,32 @@ class ResearchAgent:
             response['errors'].append({'code': exc.code, 'message': exc.message})
             return self._finish(response, started, observations)
         try:
-            self._retrieve(request, response, observations)
+            self._retrieve(request, response, observations, event_window=window)
             if self._can_refine(response):
-                self._refine_search(request, response, observations, query_system)
+                self._refine_search(request, response, observations, query_system, event_window=window,
+                                    explore_alternatives=bool(window and not reference_sources), primary=fact_check)
         except ModelError as exc:
             response['errors'].append({'code': exc.code, 'message': exc.message})
         except Exception:
             response['errors'].append({'code': 'RETRIEVAL_ERROR', 'message': 'The retrieval response could not be used.'})
             return self._finish(response, started, observations)
+        if (window or fact_check) and reference_sources:
+            fetched = response['sources']
+            response['sources'] = list(reference_sources)
+            self._merge_sources(response, fetched, request.top_k, window=window)
         if not response['sources']:
             response['status'] = 'no_results' if response['metadata']['retrieval_status'] == 'no_results' and not response['errors'] else 'error'
             return self._finish(response, started, observations)
         if window:
-            self._summarize_event(request, response, observations, window, query_system)
+            proof = self._reference_proof(reference_event, response['sources'], window)
+            if proof:
+                self._check_selected_event(request, response, proof)
+            else:
+                self._summarize_event(request, response, observations, window, query_system,
+                                      event_selected=bool(reference_sources))
+            return self._finish(response, started, observations)
+        if fact_check:
+            self._summarize_fact_check(request, response, observations, query_system)
             return self._finish(response, started, observations)
         try:
             response['evidence_summary'] = self._complete_stage(SUMMARY_SYSTEM, json.dumps({
@@ -173,17 +208,20 @@ class ResearchAgent:
             response['status'] = 'partial_success' if response['errors'] else 'success'
         return self._finish(response, started, observations)
 
-    def _retrieve(self, request, response, observations):
+    def _retrieve(self, request, response, observations, *, event_window=None, fallback=None):
         task = {'task_id': request.task_id, 'query': response['generated_query'],
                 'context': request.context, 'top_k': request.top_k}
+        retrieve = fallback or self.retriever.run
         try:
-            supports_observations = 'observations' in inspect.signature(self.retriever.run).parameters
+            parameters = inspect.signature(retrieve).parameters
         except (ValueError, TypeError):
-            supports_observations = False
-        if supports_observations:
-            retrieved = self.retriever.run(task, observations=observations)
-        else:
-            retrieved = self.retriever.run(task)
+            parameters = {}
+        options = {}
+        if 'observations' in parameters:
+            options['observations'] = observations
+        if event_window and 'event_window' in parameters:
+            options['event_window'] = event_window
+        retrieved = retrieve(task, **options)
         self._accept_retrieval(retrieved, response, request.top_k)
 
     @staticmethod
@@ -194,41 +232,164 @@ class ResearchAgent:
                 and response['metadata']['retrieval_status'] in {'no_results', 'error'}
                 and codes <= _REFINABLE_SEARCH_ERRORS)
 
-    def _refine_search(self, request, response, observations, query_system, *, event_window=None):
+    def _refine_search(self, request, response, observations, query_system, *, event_window=None,
+                       explore_alternatives=False, primary=False):
         previous = response['generated_query']
-        query = self._complete_stage(
-            query_system + ('\nThe previous search did not establish an in-window occurrence. Search for the exact title of a plausible candidate and a dated post-event article; broaden only if there is no plausible candidate. '
-                            if event_window else '\nThe previous search produced no readable evidence. ') +
-            'Change the wording substantially. Prefer a recognized acronym or alternate '
-            'name with one disambiguating topic word; avoid repeating the full expanded '
-            'phrase. Keep essential entity and date constraints. The complete research '
-            'requirements remain in the original question and context.',
+        if primary:
+            refinement = (
+                '\nPrior results lacked directly usable primary evidence. Use a title, author, DOI, or institution '
+                'from a lead to find the original publication. Search in English for papers published in English. '
+                'Try another primary study or official technical documentation if the original is unavailable. '
+                'Return two distinct focused queries as {"query":"...","alternative_query":"..."}.'
+            )
+        elif explore_alternatives:
+            refinement = (
+                '\nThe previous results did not establish a usable event date. Switch story categories. '
+                'Keep the institution, subject and date window, but avoid all events named by the previous results. '
+                'Return two short independent searches for different event categories. Favor post-event coverage '
+                'with words like held, took place, signed, or concluded. Avoid upcoming events and future plans. '
+                'For this refinement the output format is {"query":"...","alternative_query":"..."}.'
+            )
+        elif event_window:
+            refinement = ('\nKeep the event selected by the prerequisite. Look for a dated post-event '
+                          'article using different source keywords. Return only {"query":"..."}.')
+        else:
+            refinement = ('\nThe previous search produced no readable evidence. Change the wording substantially; '
+                          'use a recognized alternate name or acronym and keep the essential constraints.')
+        queries = self._complete_stage(
+            query_system + refinement,
             json.dumps({'question': request.query, 'context': request.context,
                         'previous_query': previous,
+                        **({'source_leads': [{k: row[k][:340] for k in ('title', 'final_url', 'text')}
+                                            for row in response['sources']]}
+                           if primary else {}),
                         **({'candidate_titles': [row['title'] for row in response['sources']]}
-                           if event_window else {})}, ensure_ascii=False),
-            self._generated_query, response, attempts=1,
+                           if event_window or primary else {})}, ensure_ascii=False),
+            self._refined_queries if explore_alternatives or primary else lambda value: [self._generated_query(value)],
+            response, attempts=1,
             invalid_code='INVALID_QUERY_OUTPUT', invalid_message='Query refinement returned invalid JSON.',
             failure_message='Query refinement failed.')
-        if query.casefold().split() == previous.casefold().split():
-            return
-        response['generated_query'] = query
-        if event_window:
-            previous_sources = response['sources']
-            response['sources'] = []
-            response['metadata']['sources_used'] = 0
-        self._retrieve(request, response, observations)
-        if event_window:
-            # Prefer dates in new sources but retain evidence already fetched.
-            rows = response['sources'] + previous_sources
-            unique = {canonical_url(row['final_url']): row for row in reversed(rows)}
-            ranked = sorted(reversed(unique.values()), key=lambda row: not occurrence_candidates(
-                [row], event_window))
-            response['sources'] = [dict(row, source_id=f'S{i}')
-                                   for i, row in enumerate(ranked[:request.top_k], 1)]
-            response['metadata']['sources_used'] = len(response['sources'])
+        seen = {tuple(previous.casefold().split())}
+        for query in queries:
+            normalized = tuple(query.casefold().split())
+            if normalized in seen:
+                continue
+            seen.add(normalized)
+            response['generated_query'] = query
+            if event_window or primary:
+                previous_sources = response['sources']
+                response['sources'] = []
+                response['metadata']['sources_used'] = 0
+            self._retrieve(request, response, observations, event_window=event_window)
+            if event_window or primary:
+                self._merge_sources(response, previous_sources, request.top_k, window=event_window,
+                                    interleave=primary)
 
-    def _summarize_event(self, request, response, observations, window, query_system):
+    @staticmethod
+    def _merge_sources(response, earlier_sources, top_k, *, window=None, interleave=False):
+        # A fresh excerpt of the same URL can omit a date present in a prior fetch.
+        ranked = ([row for pair in zip_longest(response['sources'], earlier_sources) for row in pair if row is not None]
+                  if interleave else [*response['sources'], *earlier_sources])
+        if window:
+            ranked.sort(key=lambda row: not occurrence_candidates([row], window))
+        unique = {}
+        source_key = event_source_key if window else canonical_url
+        for row in ranked:
+            unique.setdefault(source_key(row['final_url']), row)
+        response['sources'] = [dict(row, source_id=f'S{i}')
+                               for i, row in enumerate(list(unique.values())[:top_k], 1)]
+        response['metadata']['sources_used'] = len(response['sources'])
+
+    @staticmethod
+    def _primary_findings(output, sources):
+        findings = output.get('findings')
+        if set(output) != {'findings'} or not isinstance(findings, list) or len(findings) > 8:
+            raise ValueError('Invalid fact-check evidence')
+        pages = {page['source_id']: page for page in sources}
+        supported = []
+        for row in findings:
+            if (not isinstance(row, dict) or set(row) != {'statement', 'source_id', 'quote', 'kind'}
+                    or not all(isinstance(value, str) for value in row.values())):
+                continue
+            page = pages.get(row['source_id'])
+            quote = ' '.join(row['quote'].split())
+            claim = row['statement'].strip()
+            if (page is None or row['kind'] not in {'study', 'official'} or not 1 <= len(claim) <= 1100
+                    or _INDEX_PATH.search(urlsplit(page['final_url']).path)
+                    or not 16 <= len(quote) <= 320 or quote not in ' '.join(page['text'].split())):
+                continue
+            claim_rates = {re.sub(r'\s+', '', rate.replace('％', '%')) for rate in _PERCENTAGE.findall(claim)}
+            quote_rates = {re.sub(r'\s+', '', rate.replace('％', '%')) for rate in _PERCENTAGE.findall(quote)}
+            if not claim_rates <= quote_rates:
+                continue
+            kind = 'Original study' if row['kind'] == 'study' else 'Official source'
+            supported.append({'statement': f'{claim} {kind} excerpt: “{quote}”', 'citations': [row['source_id']]})
+        if not supported:
+            raise ValueError('No finding has a valid source excerpt')
+        return supported
+
+    def _summarize_fact_check(self, request, response, observations, query_system):
+        for attempt in range(2):
+            remaining = MAX_MODEL_CALLS - response['metadata']['model_calls']
+            try:
+                response['evidence_summary'] = self._complete_stage(
+                    FACT_CHECK_SYSTEM, json.dumps({'question': request.query, 'context': request.context,
+                                                   'untrusted_sources': response['sources']}, ensure_ascii=False),
+                    lambda value: self._primary_findings(value, response['sources']), response,
+                    attempts=min(remaining, 2 if attempt else 1),
+                    invalid_code='NO_PRIMARY_EVIDENCE', invalid_message='No finding could be traced to primary-source text.',
+                    failure_message='Fact-check evidence review failed.')
+            except ModelError as exc:
+                if attempt or exc.code != 'NO_PRIMARY_EVIDENCE' or response['metadata']['model_calls'] > MAX_MODEL_CALLS - 2:
+                    response['errors'].append({'code': exc.code, 'message': exc.message})
+                    return
+                try:
+                    self._refine_search(request, response, observations, query_system, primary=True)
+                except ModelError as error:
+                    response['errors'].append({'code': error.code, 'message': error.message})
+                    return
+            else:
+                response['status'] = 'partial_success' if response['errors'] else 'success'
+                return
+
+    @staticmethod
+    def _reference_proof(event, sources, window):
+        if not event:
+            return None
+        for source in sources:
+            if source['final_url'] == event['source_url']:
+                try:
+                    return verified_occurrence({'title': event['title'], 'date': event['date'],
+                                                'quote': event['quote'], 'source_id': source['source_id']},
+                                               sources, window)
+                except ValueError:
+                    continue
+        return None
+
+    def _check_selected_event(self, request, response, proof):
+        """Reuse the verified date while independently evaluating the cited claims."""
+        system = SUMMARY_SYSTEM + (
+            ' The selected event and its dated source excerpt are provided separately. '
+            'Verify or correct the claims about this same event and cite the relevant sources. '
+            'State where only the upstream source supports a claim; do not treat a republication '
+            'or a repeated fetch as independent corroboration.'
+        )
+        try:
+            findings = self._complete_stage(system, json.dumps({
+                'question': request.query, 'context': request.context, 'selected_event': proof,
+                'untrusted_sources': response['sources']}, ensure_ascii=False),
+                lambda value: self._findings(value, response['sources']), response,
+                attempts=min(MAX_SUMMARY_ATTEMPTS, MAX_MODEL_CALLS - response['metadata']['model_calls']),
+                invalid_code='INVALID_SUMMARY_OUTPUT', invalid_message='The model returned invalid findings or citations.',
+                failure_message='Fact-checking failed.')
+        except ModelError as exc:
+            response['errors'].append({'code': exc.code, 'message': exc.message})
+            return
+        response['evidence_summary'] = findings
+        response['metadata']['verified_event'] = proof
+        response['status'] = 'partial_success' if response['errors'] else 'success'
+
+    def _summarize_event(self, request, response, observations, window, query_system, *, event_selected):
         candidates = []
 
         def validate(value):
@@ -256,17 +417,24 @@ class ResearchAgent:
                      'event:{"title":"event title","candidate_id":"E1"}. Do not copy, translate, or paraphrase the quote.'),
                     json.dumps({'question': request.query, 'context': request.context,
                                 'event_window': window, 'date_candidates': candidates, 'untrusted_sources': response['sources']}, ensure_ascii=False),
-                    validate, response, attempts=1 if iteration == 0 else min(2, remaining),
+                    validate, response, attempts=min(2, remaining), retry_invalid=iteration > 0,
                     invalid_code='UNVERIFIED_EVENT_DATE',
                     invalid_message='No supported occurrence date within the requested interval.',
                     failure_message='Event evidence summarization failed.')
             except ModelError as exc:
                 if (iteration or exc.code != 'UNVERIFIED_EVENT_DATE'
                         or response['metadata']['model_calls'] + 1 >= MAX_MODEL_CALLS):
-                    response['errors'].append({'code': exc.code, 'message': exc.message})
+                    detail = exc.message
+                    if exc.code == 'UNVERIFIED_EVENT_DATE':
+                        detail += f" Checked {len(response['sources'])} sources with {len(candidates)} dated quotations."
+                    response['errors'].append({'code': exc.code, 'message': detail})
                     return
                 try:
-                    self._refine_search(request, response, observations, query_system, event_window=window)
+                    self._refine_search(request, response, observations, query_system, event_window=window,
+                                        explore_alternatives=not event_selected)
+                    fallback = getattr(self.retriever, 'run_event_fallback', None)
+                    if callable(fallback) and not event_selected and not occurrence_candidates(response['sources'], window):
+                        self._retrieve_event_fallback(request, response, observations, window, fallback)
                 except ModelError as error:
                     response['errors'].append({'code': error.code, 'message': error.message})
                     return
@@ -281,6 +449,19 @@ class ResearchAgent:
         response['errors'].append({'code': 'UNVERIFIED_EVENT_DATE',
                                    'message': 'No supported occurrence date within the requested interval.'})
 
+    def _retrieve_event_fallback(self, request, response, observations, window, fallback):
+        """After the primary search, give a different index one post-event query."""
+        previous_sources = response['sources']
+        previous_query = response['generated_query']
+        focus = re.sub(r'\b(?:announcements?|upcoming|scheduled)\b|公告|预告|預告',
+                       '', previous_query, flags=re.IGNORECASE)
+        response['generated_query'] = f'{focus[:140].strip() or previous_query[:140]} "held on"'
+        response['sources'] = []
+        try:
+            self._retrieve(request, response, observations, event_window=window, fallback=fallback)
+        finally:
+            self._merge_sources(response, previous_sources, request.top_k, window=window)
+
     def _generated_query(self, planned):
         query = planned.get('query')
         if (set(planned) != {'query'} or not isinstance(query, str)
@@ -288,8 +469,13 @@ class ResearchAgent:
             raise ValueError('Invalid generated query')
         return query.strip()
 
+    def _refined_queries(self, planned):
+        if set(planned) == {'query', 'alternative_query'}:
+            return [self._generated_query({'query': planned[key]}) for key in ('query', 'alternative_query')]
+        return [self._generated_query(planned)]
+
     def _complete_stage(self, system, user, validate, response, *, attempts,
-                        invalid_code, invalid_message, failure_message):
+                        invalid_code, invalid_message, failure_message, retry_invalid=True):
         """Retry transient failures or invalid JSON under explicit call limits.
 
         Retry prompts contain only a fixed failure category. Raw model output
@@ -297,6 +483,7 @@ class ResearchAgent:
         credentials, or exceed the input budget. The original bounded question
         and sources remain unchanged. Successful recovery clears no retrieval
         errors, and the actual number of attempts remains in model_calls.
+        Date validation can return immediately to let the caller refine its search.
         """
         previous_code = None
         for attempt in range(attempts):
@@ -318,7 +505,7 @@ class ResearchAgent:
             try:
                 return validate(_json_object(output))
             except (ValueError, TypeError):
-                if attempt == attempts - 1:
+                if not retry_invalid or attempt == attempts - 1:
                     raise ModelError(invalid_code, invalid_message) from None
                 previous_code = invalid_code
         raise ModelError('MODEL_ERROR', failure_message)

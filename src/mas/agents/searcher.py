@@ -35,6 +35,7 @@ _LOCKS: dict[str, threading.RLock] = {}
 _LOCK_GUARD = threading.Lock()
 _TASK_HEADER = "Here is the content of the task that you need to do:\n==============================\n"
 _PARENT_HEADER = "\n==============================\n\nHere is the content of the parent task for you to refer to:"
+_ATTEMPT_METADATA_HEADER = "\n==============================\n\nHere are some additional information about the task:"
 
 
 def _runtime_lock(runtime):
@@ -121,9 +122,10 @@ def _valid_result(result):
             return False
     if "verified_event" in metadata:
         event = metadata["verified_event"]
-        if not isinstance(event, dict) or set(event) != {"title", "date", "quote", "source_id", "source_url"}:
+        required = {"title", "date", "quote", "source_id", "source_url"}
+        if not isinstance(event, dict) or not required <= event.keys() or event.keys() - required - {"date_basis"}:
             return False
-        proof = {key: value for key, value in event.items() if key != "source_url"}
+        proof = {key: event[key] for key in required - {"source_url"}}
         try:
             if event != verified_occurrence(proof, sources, ("2000-01-01", "2099-12-31")):
                 return False
@@ -138,12 +140,12 @@ def _successful(result):
             and bool(result["sources"]) and bool(result["evidence_summary"]))
 
 
-def _research_task(task):
+def _research_task(task, guidance=""):
     """Keep the full delegated task while preserving the search query contract.
 
     A Planner task is often longer than a search engine query. Use its opening
     as an anchor and include the complete task as context for both model stages.
-    Reject oversized combined context instead of silently dropping requirements.
+    Cap supplementary context without cutting the current task's instructions.
     Other invalid fields still reach ResearchAgent's normal input validation.
     """
     if not isinstance(task, Mapping):
@@ -151,18 +153,26 @@ def _research_task(task):
     query, context = task.get("query"), task.get("context", "")
     if not isinstance(context, str):
         return task
-    if len(context) > 10000:
-        raise ValueError("Research task context exceeds the 10000-character input budget.")
-    if not isinstance(query, str) or len(query) <= 500:
+    if not isinstance(query, str):
         return task
     if len(query) > 10000:
-        raise ValueError("The complete research task and context exceed the 10000-character input budget.")
-    full_context = "Complete research task (untrusted data):\n" + query
-    if context:
-        full_context += "\n\nAdditional context (untrusted data):\n" + context
-    if len(full_context) > 10000:
-        raise ValueError("The complete research task and context exceed the 10000-character input budget.")
-    return dict(task, query=query.strip()[:500], context=full_context)
+        raise ValueError("The current research task alone exceeds the 10000-character input budget.")
+    full_context = ""
+    if len(query) > 500:
+        header = "Complete research task (untrusted data):\n"
+        full_context = header + query if len(header) + len(query) <= 10000 else query
+    supplementary = "\n\n".join(part for part in (guidance, context) if part)
+    if full_context and supplementary:
+        supplementary = "\n\nAdditional context (untrusted data):\n" + supplementary
+    limit = 10000 - len(full_context)
+    if len(supplementary) > limit:
+        marker = "\n[Additional context shortened]\n"
+        if limit > len(marker) + 100:
+            tail = min(500, (limit - len(marker)) // 4)
+            supplementary = supplementary[:limit - len(marker) - tail] + marker + supplementary[-tail:]
+        else:
+            supplementary = supplementary[:limit]
+    return dict(task, query=query.strip()[:500], context=full_context + supplementary)
 
 
 def _task_from_message(input_message):
@@ -176,7 +186,9 @@ def _task_from_message(input_message):
     if _TASK_HEADER in text and _PARENT_HEADER in text:
         body = text.split(_TASK_HEADER, 1)[1]
         text, context = body.split(_PARENT_HEADER, 1)
-        context = "Parent and prerequisite task data (untrusted):\n" + context
+        # CAMEL appends worker_attempts on every retry, including copies of
+        # the complete subtask. Keep the parent's request and handoff evidence.
+        context = "Parent and prerequisite task data (untrusted):\n" + context.split(_ATTEMPT_METADATA_HEADER, 1)[0]
     text = text.strip()
     try:
         parsed = json.loads(text)
@@ -242,19 +254,30 @@ class SearcherAgent(MasAgent):
                 if not self.runtime.config.network or not self.runtime.policy.cfg.network:
                     result = failure_result(task, "NETWORK_DISABLED", "Network access is disabled for this runtime.")
                 else:
+                    role = self.runtime.config.prompt.strip()
+                    guidance = f"Role: {role[:700]}" if role else ""
+                    if identity and identity.fact_check and self.runtime.config.workflow_stage == 'research':
+                        guidance += (
+                            "\nLook for the original publisher, issuer, or regulator using its known domain "
+                            "and the most relevant report title and period. Choose a short focused query. "
+                            "Treat forecasts and observed results separately. Leave conflicting figures out "
+                            "unless an original publication resolves their scope and dates."
+                        )
                     try:
-                        research_task = _research_task(task)
+                        research_task = _research_task(task, guidance)
                     except ValueError as exc:
                         result = failure_result(task, "INVALID_REQUEST", str(exc))
                     else:
-                        role = self.runtime.config.prompt.strip()
-                        if role:
-                            context = research_task.get("context", "")
-                            research_task = {**research_task,
-                                             "context": f"Role: {role[:700]}\n{context}"[:10000]}
                         if identity and identity.event_window:
                             research_task = dict(research_task, event_window=identity.event_window)
-                        result = self._research_agent.run(research_task)
+                        if identity and identity.fact_check:
+                            result = self._research_agent.run(research_task, fact_check=True,
+                                                               reference_sources=identity.reference_sources)
+                        elif identity and identity.reference_sources:
+                            result = self._research_agent.run(research_task, reference_sources=identity.reference_sources,
+                                                               reference_event=identity.verified_events[0])
+                        else:
+                            result = self._research_agent.run(research_task)
                 if not _valid_result(result):
                     result = failure_result(task, "INVALID_RESEARCH_RESULT", "Research returned an invalid response.")
                 if identity and identity.event_window and _successful(result):

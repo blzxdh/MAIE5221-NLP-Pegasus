@@ -30,6 +30,7 @@ class AgentRuntime:
 
         self.workspace = Workspace(agent_id, workspace_dir(base))
         self.imported_artifacts: dict[str, str] = {}
+        self.filer_deliveries: dict[tuple[str, str], dict] = {}
         self.memory = MemoryManager(agent_id, memory_dir(base))
         sb = self.settings.sandbox
         self.policy = Policy(

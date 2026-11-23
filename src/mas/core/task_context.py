@@ -12,6 +12,9 @@ class TaskIdentity:
     content: str | None = None
     event_window: tuple[str, str] | None = None
     verified_events: tuple[dict, ...] = ()
+    reference_sources: tuple[dict, ...] = ()
+    fact_check: bool = False
+    documents: tuple[tuple[str, str], ...] = ()
 
 
 worker_task: ContextVar[TaskIdentity | None] = ContextVar("mas_worker_task", default=None)
