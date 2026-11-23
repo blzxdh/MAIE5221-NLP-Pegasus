@@ -87,9 +87,11 @@ def reflect(episode: Episode, existing: list[Lesson], model=None) -> list[dict]:
     response = agent.step(prompt)
     if response.terminated or not response.msgs:
         raise ValueError("反思没有返回完整结果")
+    import re
     raw = response.msgs[0].content.strip()
-    if raw.startswith("```json\n") and raw.endswith("```"):
-        raw = raw[8:-3].strip()
+    fenced = re.search(r"```(?:json)?\s*\r?\n(.*?)\r?\n```", raw, re.DOTALL | re.IGNORECASE)
+    if fenced:
+        raw = fenced.group(1).strip()
     data = json.loads(raw)
     if not isinstance(data, dict) or set(data) != {"operations"}:
         raise ValueError("反思必须返回 operations JSON object")

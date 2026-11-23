@@ -15,7 +15,7 @@ agents:
     secrets: []
   coder:
     role: Coder
-    description: 编写、测试、运行代码，并通过 Git 提交与推送。
+    description: 编写、测试、运行代码（仅在用户明确要求时执行 Git 操作）。
     network: true
     needs_sandbox: true
     secrets: []  # Token 留给后续专用 Git 推送通道，不能提供给生成代码 / pytest

@@ -118,8 +118,27 @@ def test_real_camel_worker_completes_long_instruction(tmp_path, structured):
     assert question in model.inputs[1]["context"]
 
 
+def test_research_retry_ignores_attempt_log_but_keeps_the_task_and_handoff(tmp_path):
+    agent, model, retriever = make_searcher(tmp_path)
+    worker = SingleAgentWorker("Agent2", agent, use_agent_pool=False)
+    question = long_question(904, "中")
+    parent = Task(id="group", content="[群聊上下文]\nPrevious round.\n\n[当前请求]\nPreserve the date constraint.")
+    source = Task(id="group.1", content="Find candidate sources", result="Upstream fact: use the official record.",
+                  state=TaskState.DONE)
+    task = Task(id="group.2", content=question, parent=parent,
+                additional_info={"worker_attempts": [{"description": "OLD_ATTEMPT " + question * 14}]})
+
+    assert asyncio.run(worker._process_task(task, [source])) == TaskState.DONE
+    for request in model.inputs:
+        assert question in request["context"]
+        assert "Preserve the date constraint." in request["context"]
+        assert "Upstream fact: use the official record." in request["context"]
+        assert "OLD_ATTEMPT" not in request["context"]
+    assert len(retriever.inputs) == 1
+
+
 @pytest.mark.parametrize("entry", ["execute", "run", "json_step", "camel_step", "camel_json"])
-def test_oversized_combined_context_fails_before_models(tmp_path, entry):
+def test_oversized_combined_context_preserves_complete_task(tmp_path, entry):
     agent, model, retriever = make_searcher(tmp_path)
     question = long_question(904, "中")
     task = {"query": question, "context": "c" * 9800}
@@ -135,22 +154,23 @@ def test_oversized_combined_context_fails_before_models(tmp_path, entry):
             parent_task_content="p" * 10001, dependency_tasks_info="Required final constraint.",
             additional_info={}))
         response = asyncio.run(agent.astep(prompt))
-        assert response.msg.parsed.failed is True
+        assert response.msg.parsed.failed is False
         result = response.info["research_result"]
-    assert result["errors"][0]["code"] == "INVALID_REQUEST"
-    assert "10000-character input budget" in result["errors"][0]["message"]
-    assert result["metadata"]["model_calls"] == 0
-    assert not model.inputs and not retriever.inputs
+    assert result["status"] == "success"
+    assert all(question in body["context"] and len(body["context"]) <= 10000 for body in model.inputs)
+    assert all("[Additional context shortened]" in body["context"] for body in model.inputs)
+    assert len(retriever.inputs) == 1
     assert_schema(result)
 
 
-def test_short_task_with_oversized_camel_parent_is_not_silently_truncated(tmp_path):
+def test_short_task_preserves_camel_dependency_tail_with_oversized_parent(tmp_path):
     agent, model, retriever = make_searcher(tmp_path)
     prompt = str(PROCESS_TASK_PROMPT.format(content="Find evidence.",
         parent_task_content="p" * 10001, dependency_tasks_info="Important tail.", additional_info={}))
     result = agent.step(prompt).info["research_result"]
-    assert result["errors"][0]["code"] == "INVALID_REQUEST"
-    assert not model.inputs and not retriever.inputs
+    assert result["status"] == "success"
+    assert "Important tail." in model.inputs[0]["context"]
+    assert len(retriever.inputs[0]["context"]) == 10000
 
 
 def test_short_task_and_full_allowed_context_keep_existing_contract(tmp_path):

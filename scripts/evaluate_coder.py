@@ -1,11 +1,10 @@
-"""HKGAI 固定验收基线；从仓库根目录运行，拒绝复用已有输出目录。"""
+"""Coder 固定验收基线，默认使用 DeepSeek。从仓库根目录运行。"""
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import time
@@ -37,14 +36,15 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--case', choices=list(CASES))
     parser.add_argument('--repeat', type=int, default=1)
-    parser.add_argument('--provider', choices=['hkgai', 'scripted'], default='hkgai')
+    parser.add_argument('--provider', choices=['deepseek', 'hkgai', 'scripted'], default='deepseek')
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error('--repeat must be positive')
     args.output.mkdir(parents=True, exist_ok=False)
     load_dotenv()
     report = {'suite': 'agent3-acceptance-v1', 'provider': args.provider,
-              'model': os.getenv('HKGAI_MODEL') if args.provider == 'hkgai' else 'scripted-stub', 'temperature': .2,
+              'model': 'scripted-stub' if args.provider == 'scripted' else None,
+              'temperature': None,
               'timeout_s': 60, 'max_retries': 0, 'max_rounds': 3,
               'auto_reflect': False, 'backend': 'docker',
               'started_at': datetime.now(timezone.utc).isoformat(),
@@ -78,7 +78,9 @@ def main():
                         from smoke_coder import ScriptedCoderModel
                         model = ScriptedCoderModel(scripted_actions(case_id))
                     else:
-                        model = create_model('hkgai', timeout=60, max_retries=0)
+                        model = create_model(args.provider, timeout=60, max_retries=0)
+                        report.update(model=str(model.model_type),
+                                      temperature=model.model_config_dict.get('temperature'))
                     agent = CoderAgent(rt, model=model,
                                        auto_reflect=False, persist_chat=False)
                     phase = 'execution'

@@ -199,7 +199,8 @@
             "date": {"type": "string", "format": "date"},
             "source_id": {"type": "string", "pattern": "^S[1-5]$"},
             "source_url": {"type": "string", "maxLength": 4096},
-            "quote": {"type": "string", "minLength": 20, "maxLength": 360}
+            "quote": {"type": "string", "minLength": 20, "maxLength": 360},
+            "date_basis": {"const": "publication"}
           }
         },
         "backend": {

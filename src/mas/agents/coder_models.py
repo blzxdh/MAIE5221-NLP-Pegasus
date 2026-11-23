@@ -58,3 +58,16 @@ class CoderTaskResult:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def coder_summary(artifacts, tests=None, *, success=True, error=None):
+    lines = ["代码任务已完成。" if success else "代码任务未通过。"]
+    if isinstance(tests, dict) and isinstance(tests.get("summary"), str) and tests["summary"]:
+        lines.append(f"测试结果：{tests['summary']}")
+    paths = list(dict.fromkeys(row["path"] for row in artifacts
+                               if isinstance(row, dict) and isinstance(row.get("path"), str)))
+    if paths:
+        lines.append("本轮文件：" + "、".join(paths[:8]))
+    if error and not success:
+        lines.append(f"错误：{error}")
+    return "\n".join(lines)

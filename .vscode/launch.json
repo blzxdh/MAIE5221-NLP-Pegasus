@@ -1,0 +1,25 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Pegasus · DeepSeek",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "mas.main",
+      "args": [
+        "ui", "--provider", "deepseek", "--port", "0",
+        "--env-file", "${workspaceFolder}/.env.pegasus-deepseek"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}/src:${workspaceFolder}/agent2_day1_day2"
+      },
+      "windows": {
+        "env": {
+          "PYTHONPATH": "${workspaceFolder}/src;${workspaceFolder}/agent2_day1_day2"
+        }
+      },
+      "console": "integratedTerminal"
+    }
+  ]
+}

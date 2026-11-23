@@ -29,6 +29,29 @@ mas chat                                              # 交互模式：@agent �
 
 ## 私聊与群聊
 
+在本地 `.env` 或 `.env.pegasus-deepseek` 中填写 `DEEPSEEK_API_KEY`，启动 Docker 并构建项目镜像。
+在项目目录的终端运行 `./start-ui`，即可启动 DeepSeek 任务台并自动打开浏览器。
+终端会显示本次会话的地址，按 Ctrl+C 停止。
+
+也可以在 VS Code 的「运行和调试」选择 **Pegasus · DeepSeek** 后按 F5，或在终端运行
+`./start-ui --demo` 体验离线示例。
+在左侧粘贴任务描述或载入文本，按 Enter 发送，Shift + Enter 换行。
+群聊会按真实执行事件显示 Planner、Coder 和 Filer 的消息，支持 Markdown。
+右侧显示拆解进度、审批请求及可预览的工作区文件。
+每个任务台进程使用一个独立会话，文件和真实运行的聊天记录保存在 `data/ui/`。
+
+真实运行默认使用协调员、代码员和文件员，容器网络关闭。可用 `--team <配置文件>` 更换团队，
+用 `--env-file <本地文件>` 选择模型配置、
+`--port <端口>` 换端口。仅启动服务时可加 `--no-browser`。
+
+如果老师提供了 Mid Test 格式的角色说明，在终端运行 `./start-ui --scenario "/路径/01_role_initialization.md"`。
+它会读取各角色的名称、ID 和职责，映射到现有的执行角色。确认网页里的角色名单后，
+再在群聊发送 Task 1。同场景的后续任务在同一会话发送。
+默认关闭网页检索，研究角色处理已提供的资料。
+复跑需要自行查证近期报道的期中新闻场景时，在启动命令中加 `--allow-search`，优先用 DeepSeek Search 检索。
+任务台右上角会显示网页检索状态。更换检索配置需重新启动任务台。
+也可用 `--search-provider` 独立选择检索服务。
+
 `mas chat` 进入交互模式，人类和四个 agent 在同一个会话里：
 
 | 输入 | 路由 | 说明 |

@@ -138,6 +138,12 @@ class MasAgent(ChatAgent):
             return False, redact(content), "; ".join(result["error"] or "tool failed" for result in failed)
         return None, redact(content), "缺少客观业务验收，结果未验证"
 
+    def _execute_turn(self, message, response_format):
+        # DeepSeek suppresses tool calls when CAMEL passes response_format=TaskResult.
+        # MasAgent.step() wraps the verified outcome into TaskResult after tools finish.
+        effective_format = None if response_format is TaskResult else response_format
+        return super().step(message, effective_format)
+
     def step(self, input_message, response_format=None):
         with self._state_lock:
             self._memory_warnings = []
@@ -145,7 +151,7 @@ class MasAgent(ChatAgent):
             previous = [record.memory_record for record in self.memory.retrieve()]
             episode, message = self._before(input_message)
             try:
-                response = super().step(message, response_format)
+                response = self._execute_turn(message, response_format)
             except BaseException as error:
                 self._after(episode, exc=error)
                 # 不把未完成的工具协议回合存入下一次对话。

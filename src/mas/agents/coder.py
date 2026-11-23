@@ -23,7 +23,7 @@ from ..results import ToolResult
 from ..tools.code_tools import CodeTools
 from ..tools.coder_support import CoderSession, code_path, fingerprint, redact, snapshot
 from ..tools.git_tools import GitTools
-from .coder_models import CoderTask, CoderTaskResult
+from .coder_models import CoderTask, CoderTaskResult, coder_summary
 
 SYSTEM = """你是 Agent3 Coder，负责在自己的工作区编写、运行、测试 Python 和管理 Git。
 先 read_code/list_code 理解现有代码，再最小修改；需要代码时同时编写测试。
@@ -31,10 +31,20 @@ SYSTEM = """你是 Agent3 Coder，负责在自己的工作区编写、运行、�
 测试通过后如需提交，核对 git_diff 再 git_commit；git_init 会写 .gitignore，最好在最终测试前初始化。
 普通 shell 中 pytest 的文本不能代替 run_tests 的验收。写入或运行命令后旧测试证据可能失效。
 仅在任务明确要求时 commit/push，push 必须审批，不强推，不请求把 Token 作为工具参数。
+做冒烟测试或临时文件验证时，优先用 mktemp -d 或 Python tempfile 创建独立临时目录，避免在 shell 中使用 rm -rf / rm -r / rm -f 触发危险命令审批。
+验证/QA 任务优先复跑已有测试，仅补充精简、聚焦的关键用例（避免编写冗余探针脚本或超长测试文件消耗预算）。
 工具失败要如实修复；受预算约束，无法完成则报告失败，不根据自己的文字宣告成功。
 缺少检索资料、文件或权限时使用 request_handoff 向 planner/searcher/filer/human 说明所需输入；
 交接请求只作为结果交给调度器，不直接执行其他 agent 的职责。
 输出简短结论，客观状态由框架根据工具证据填写。"""
+
+DELIVERY_SYSTEM = """你是交付文档与网页编写专家，负责基于上游证据与分析，直接撰写并保存用户要求的 .md / .txt / .html 文件。
+流程：先用 list_code / read_code 查看上游交接文件 → 写入完整、规范的最终文件 → 用 read_code 回读核对。
+严格遵守：
+1. 只产出用户要求的目标文档或单个自包含 HTML 演示文件，禁止编写 Python 补丁脚本、单元测试、Git 命令，也禁止把成品拆成 _part1.html / _part2.html 碎片文件。
+2. 制作 HTML 幻灯片时，控制在 8–12 页精炼幻灯片（总计约 10–18KB），在同一个 .html 文件内包含完整 CSS、<section> 幻灯片、上一页/下一页 <button> 以及支持 ArrowLeft/ArrowRight 翻页的 <script>；若文件较长，先用 write_code 写前半部分，再用 append_code 追加到同一个文件直到 </html>。
+3. 最终交付物和汇报语言必须严格与用户的原始请求语言保持一致。
+4. 缺少关键资料或需要用户补充决定时，使用 request_handoff 说明所需输入；写完核对后简短汇报文件路径。"""
 
 log = logging.getLogger(__name__)
 _LOCKS: dict[str, threading.RLock] = {}
@@ -48,11 +58,14 @@ class _CoderStopped(Exception):
 def _has_deliverable(runtime, before, suffixes):
     for path, metadata in snapshot(runtime).items():
         suffix = PurePath(path).suffix.lower()
-        if suffix not in suffixes or metadata == before.get(path) or metadata["size"] > 1_000_000:
+        name = PurePath(path).name.lower()
+        if (suffix not in suffixes or metadata == before.get(path) or metadata["size"] > 1_000_000
+                or name.startswith("_slides_part") or "_part" in name):
             continue
         full, _ = code_path(runtime, path)
         text = full.read_text(encoding="utf-8", errors="replace").strip()
-        if suffix == ".html" and not ("<html" in text.lower() and "</html>" in text.lower()):
+        lower = text.lower()
+        if suffix == ".html" and not ("<html" in lower and "</html>" in lower):
             continue
         if text:
             return True
@@ -86,20 +99,28 @@ class CoderAgent(MasAgent):
 
     def __init__(self, runtime: AgentRuntime, system_message: str = SYSTEM, *, model=None,
                  max_actions: int = 40, max_test_runs: int = 4, max_iteration: int = 8,
-                 **kwargs):
+                 delivery_only: bool = False, **kwargs):
         if max_iteration < 1:
             raise ValueError("max_iteration 必须大于 0")
         self.session = CoderSession(runtime, max_actions, max_test_runs)
         self.code_tools = CodeTools(runtime, self.session)
         self.git_tools = GitTools(runtime, self.session)
+        self.delivery_only = delivery_only
         self._run_lock = _workspace_lock(runtime)
         self._task: CoderTask | None = None
         self._in_task = False
         self._summary = ""
         self._episode_start = 0
         self.last_result: CoderTaskResult | None = None
-        tools = (self.code_tools.get_tools() + self.git_tools.get_tools()
-                 + [FunctionTool(self.request_handoff)])
+        if delivery_only:
+            tools = [FunctionTool(self.code_tools.read_code),
+                     FunctionTool(self.code_tools.list_code),
+                     FunctionTool(self.code_tools.write_code),
+                     FunctionTool(self.code_tools.append_code),
+                     FunctionTool(self.request_handoff)]
+        else:
+            tools = (self.code_tools.get_tools() + self.git_tools.get_tools()
+                     + [FunctionTool(self.request_handoff)])
         super().__init__(runtime, system_message, tools=tools, model=model,
                          max_iteration=max_iteration, **kwargs)
         self.session.stop_requested = lambda: bool(self.stop_event and self.stop_event.is_set())
@@ -189,7 +210,8 @@ class CoderAgent(MasAgent):
                 self.current_task_id = identity.task_id if identity else f"coder-{uuid.uuid4().hex[:12]}"
                 self.current_parent_id = identity.parent_id if identity else None
             try:
-                response = super().step(input_message, response_format)
+                effective_format = None if response_format is TaskResult else response_format
+                response = super().step(input_message, effective_format)
             except _CoderStopped:
                 response = ChatAgentResponse(msgs=[], terminated=True, info={})
             success, _, error = self.judge_success(response, None)
@@ -234,7 +256,8 @@ class CoderAgent(MasAgent):
         new = type(self)(
             self.runtime, self._system_message.content, model=self.model_backend.models,
             max_actions=self.session.max_actions, max_test_runs=self.session.max_test_runs,
-            max_iteration=self.max_iteration, recall_k=self.recall_k, auto_reflect=self.auto_reflect,
+            max_iteration=self.max_iteration, delivery_only=self.delivery_only,
+            recall_k=self.recall_k, auto_reflect=self.auto_reflect,
             reflection_model=self.reflection_model, persist_chat=self.persist_chat,
             chat_key=self.chat_key,
             pause_event=self.pause_event, stop_event=self.stop_event,
@@ -380,7 +403,11 @@ class CoderAgent(MasAgent):
                         continue
                     if success and task.auto_verify:
                         manifest[path] = metadata
-                    if initial.get(path) == metadata:
+                    # Keep the task's own deliverable visible when a later
+                    # attempt verifies it without rewriting identical bytes.
+                    is_delivery = (success and PurePath(path).suffix.lower() in task.required_artifact_suffixes
+                                   and before_delivery.get(path) != metadata)
+                    if initial.get(path) == metadata and not is_delivery:
                         continue
                     artifacts.append({"agent_id": self.runtime.agent_id, "task_id": task.task_id,
                                       "path": path, **metadata})
@@ -394,7 +421,10 @@ class CoderAgent(MasAgent):
                       "budget_exhausted" if not fatal_error and (
                           self.session.exhausted or rounds == max_rounds) else "failed")
             git = {a["tool"]: a["result"] for a in self.session.actions if a["tool"].startswith("git_")}
-            result = CoderTaskResult(task.task_id, task.parent_id, success, status, self._summary, error,
+            summary = self._summary.strip()
+            if success and not summary:
+                summary = coder_summary(artifacts, self.session.tests)
+            result = CoderTaskResult(task.task_id, task.parent_id, success, status, summary, error,
                                      rounds, round(time.monotonic() - started, 3), artifacts,
                                      self.session.tests, git, self.session.handoff, agent_id=self.runtime.agent_id,
                                      workspace_files=manifest if success else {})
@@ -412,5 +442,8 @@ class CoderAgent(MasAgent):
 
 
 def build_coder(rt: AgentRuntime, model=None) -> CoderAgent:
-    budget = {"max_actions": 64, "max_test_runs": 6} if rt.config.require_code_changes else {}
-    return CoderAgent(rt, f"{SYSTEM}\n\n{rt.config.prompt}".strip(), model=model, **budget)
+    delivery_only = not rt.config.required_tools and bool(rt.config.artifact_formats)
+    base_prompt = DELIVERY_SYSTEM if delivery_only else SYSTEM
+    budget = {} if delivery_only else {"max_actions": 64, "max_test_runs": 6}
+    return CoderAgent(rt, f"{base_prompt}\n\n{rt.config.prompt}".strip(), model=model,
+                      delivery_only=delivery_only, **budget)

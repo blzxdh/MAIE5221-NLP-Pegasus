@@ -17,14 +17,15 @@
 
 ## PowerShell 复现
 
-在仓库根目录安装依赖、启动 Docker Linux 引擎，构建沙箱；真实模型使用现有 `.env` 中 HKGAI 三项配置。
+在仓库根目录安装依赖、启动 Docker Linux 引擎并构建沙箱。默认使用 `.env` 中配置的 `DEEPSEEK_API_KEY`。
+复现历史 HKGAI 基线时，显式加 `--provider hkgai` 并配置对应的模型环境变量。
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
 docker build -t maie5221-mas-sandbox:latest src/mas/sandbox
 
 # 每次输出路径必须是新目录；默认依次执行四类。
-.\.venv\Scripts\python.exe -X utf8 scripts/evaluate_coder.py --output data/agent3-hkgai-run1
+.\.venv\Scripts\python.exe -X utf8 scripts/evaluate_coder.py --output data/agent3-deepseek-run1
 
 # 每类可单独复现；可选 --repeat 3 做重复试验。
 .\.venv\Scripts\python.exe -X utf8 scripts/evaluate_coder.py --case repair --output data/repair-run1

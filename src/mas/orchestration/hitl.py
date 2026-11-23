@@ -17,7 +17,10 @@ from ..sandbox.policy import Action
 
 class Clarification(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    question: str | None = Field(min_length=1, max_length=800)
+    question: str | None = Field(
+        min_length=1, max_length=800,
+        description="One question for an essential missing user input or required user decision; null to start work.",
+    )
 
 
 def human_tools() -> list:
@@ -34,7 +37,7 @@ def console_approval(action: Action) -> bool:
 
 
 def needs_clarification(task: str, model=None) -> str | None:
-    """Only stop before execution when one missing decision changes the result."""
+    """Stop before execution only when an essential input must come from the user."""
     if model is None:
         return None
     from camel.agents import ChatAgent
@@ -43,22 +46,32 @@ def needs_clarification(task: str, model=None) -> str | None:
     if getattr(model, "model_type", None) == ModelType.STUB:
         return None
     agent = ChatAgent(system_message=(
-        'Check the user request for missing information that materially changes the deliverable. '
-        'Ask one concise question in the user language, combining related inputs if needed. '
+        'Decide whether the team can start executing the current request. Default to starting work. '
+        'Ask only if an essential input cannot be inferred or found by the team, '
+        'or if the user explicitly requires their decision before work starts. '
+        'Use details the user has already provided, including a named audience of multiple groups. '
+        'An instruction to choose, find, or recommend something delegates that decision. '
+        'An invitation such as "you can discuss it with me" or "可以和我讨论" is optional. '
+        'It does not revoke that delegation or require a reply before starting. '
+        'Example: "Choose a recent campus event for students and faculty. You can discuss it with me." '
+        'The team should choose the event and write for both groups. Return {"question": null}. '
+        'Example: "Summarize the attached transcript" with no transcript available. Ask for the transcript. '
         'For a proposed personal allocation, missing investment horizon, risk tolerance, or objective can be material. '
-        'For ordinary implementation and editorial choices, choose reasonable defaults. '
-        'When the requester delegates a decision to the team, do not ask about that decision. '
+        'Choose reasonable defaults for ordinary implementation and editorial details. '
         'In a follow-up that refers to an earlier deliverable, the team still has that deliverable. '
         'If a human clarification in this message already supplies the missing inputs, proceed. '
-        'Tool approvals happen separately. Return only JSON: {"question": null} or {"question":"..."}.'
+        'Tool approvals happen separately. If blocked, ask one concise question in the user language. '
+        'Return only JSON: {"question": null} or {"question":"..."}.'
     ), model=model, max_iteration=1)
     for attempt in range(2):
         response = agent.step(task, response_format=Clarification)
         message = response.msgs[0] if response.msgs else None
         parsed = getattr(message, "parsed", None)
         raw = message.content.strip() if message else ""
-        if raw.startswith("```json\n") and raw.endswith("```"):
-            raw = raw[8:-3].strip()
+        import re
+        fenced = re.search(r"```(?:json)?\s*\r?\n(.*?)\r?\n```", raw, re.DOTALL | re.IGNORECASE)
+        if fenced:
+            raw = fenced.group(1).strip()
         try:
             value = parsed if isinstance(parsed, Clarification) else Clarification.model_validate_json(raw)
         except ValidationError:
