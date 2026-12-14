@@ -548,6 +548,50 @@ def test_followup_has_verified_file_reference_beyond_chat_excerpt(tmp_path):
         assert not observed[-1][1]
 
 
+def test_restored_followup_rebinds_dependencies_and_rechecks_files(tmp_path):
+    from mas.orchestration.artifacts import prior_deliveries
+
+    path, body = 'fact-check.md', '# Verified source'
+    digest = sha256(body.encode()).hexdigest()
+    record = {'path': path, 'sha256': digest, 'size': len(body.encode())}
+    observed = []
+
+    with AgentRuntime('filer', data_root=tmp_path, backend='local') as rt:
+        rt.workspace.write_text(path, body)
+        rt.imported_artifacts['source.md'] = digest
+        previous = Task(id='draft', content='Draft report', state=TaskState.DONE, assigned_worker_id='old-node')
+        final = Task(id='final', content='Verify report', state=TaskState.DONE, assigned_worker_id='old-node',
+                     result=json.dumps({'success': True, 'documents': [record]}), dependencies=[previous])
+
+        def run_first(_, prompt, task_id):
+            return Task(id=task_id, content=prompt, state=TaskState.DONE, result=path, subtasks=[final])
+
+        def run_next(_, prompt, task_id):
+            observed.append((prompt, prior_deliveries.get()))
+            return Task(id=task_id, content=prompt, state=TaskState.DONE, result='Revised.')
+
+        log_dir = tmp_path / 'chat'
+        router = ChatRouter({}, SimpleNamespace(artifact_workers={'old-node': rt}),
+                            run_task=run_first, log_dir=log_dir)
+        assert router.send('Write the original report.').success is True
+        saved = json.loads(json.dumps(router.remember_state()))
+        rt.imported_artifacts.clear()
+        resumed = ChatRouter({}, SimpleNamespace(artifact_workers={'new-node': rt}),
+                             run_task=run_next, log_dir=log_dir)
+        resumed.restore_state(saved)
+        assert rt.imported_artifacts['source.md'] == digest
+        assert resumed.send('Revise fact-check.md.').success is True
+        prompt, (task,) = observed[-1]
+        assert 'Write the original report.' in prompt
+        assert '[已验收的前置文件]' in prompt
+        assert task.assigned_worker_id == task.dependencies[0].assigned_worker_id == 'new-node'
+
+        rt.workspace.write_text(path, 'Changed after verification')
+        resumed.restore_state(saved)
+        resumed.send('Revise fact-check.md.')
+        assert not observed[-1][1]
+
+
 def test_uncollected_changed_tests_are_not_evidence_for_new_feature(tmp_path):
     with AgentRuntime('coder', data_root=tmp_path, backend='local') as rt:
         rt.workspace.write_text('tests/test_old.py', 'def test_old(): assert True\n')

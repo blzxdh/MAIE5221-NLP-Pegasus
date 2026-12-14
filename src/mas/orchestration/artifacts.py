@@ -62,3 +62,51 @@ def task_deliveries(task, runtimes):
                 name, data = verified
                 yield sub, {"agent": sender.agent_id, "path": name, "task_id": sub.id,
                             "sha256": record['sha256'], "size": len(data)}, data
+
+
+def describe_deliveries(deliveries, runtimes):
+    """Record the dependency graph without serializing CAMEL's parent links."""
+    graph = {}
+
+    def visit(task):
+        if task.id in graph:
+            return
+        runtime = runtimes.get(task.assigned_worker_id)
+        info = task.additional_info or {}
+        graph[task.id] = {
+            "content": task.content, "result": task.result, "state": task.state.name,
+            "agent": runtime.agent_id if runtime else None,
+            "dependencies": [dep.id for dep in task.dependencies],
+            "info": {key: info[key] for key in (
+                "code_manifest", "research_result", "quality_warning", "research_gap",
+                "reviewed_research", "reviewed_claims",
+            ) if key in info},
+        }
+        for dependency in task.dependencies:
+            visit(dependency)
+
+    for task, _ in deliveries:
+        visit(task)
+    return {"graph": graph, "files": [record for _, record in deliveries]}
+
+
+def restore_deliveries(saved, runtimes):
+    from camel.tasks import Task
+
+    by_agent = {runtime.agent_id: (worker_id, runtime) for worker_id, runtime in runtimes.items()}
+    graph = saved.get("graph", {})
+    tasks = {
+        key: Task(id=key, content=row["content"], result=row["result"], state=TaskState[row["state"]],
+                  assigned_worker_id=by_agent.get(row["agent"], (None, None))[0],
+                  additional_info=row["info"])
+        for key, row in graph.items()
+    }
+    for key, task in tasks.items():
+        task.dependencies = [tasks[dep] for dep in graph[key]["dependencies"]]
+    restored = []
+    for record in saved.get("files", []):
+        task = tasks.get(record["task_id"])
+        _, runtime = by_agent.get(record["agent"], (None, None))
+        if task is not None and read_verified(runtime, record) is not None:
+            restored.append((task, record))
+    return restored

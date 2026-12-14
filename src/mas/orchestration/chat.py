@@ -22,8 +22,9 @@ from typing import Callable
 
 from ..config import runs_dir
 from ..core.task_context import TaskIdentity, worker_task
+from ..memory.store import JsonlStore
 from .acceptance import file_names, requested_outputs
-from .artifacts import prior_deliveries, task_deliveries
+from .artifacts import describe_deliveries, prior_deliveries, restore_deliveries, task_deliveries
 
 _MENTION = re.compile(r"@(\w+)")
 HUMAN = "human"
@@ -221,6 +222,28 @@ class ChatRouter:
     @property
     def log_path(self) -> Path:
         return self.log_dir / "chat.jsonl"
+
+    def remember_state(self):
+        runtimes = getattr(self.workforce, "artifact_workers", {})
+        return {
+            "pending_task": self.pending_task,
+            "last_deliveries": describe_deliveries(self._last_deliveries, runtimes),
+            "pending_deliveries": describe_deliveries(self._pending_deliveries, runtimes),
+            "imported": {rt.agent_id: rt.imported_artifacts for rt in runtimes.values() if rt.imported_artifacts},
+        }
+
+    def restore_state(self, state):
+        self.history = [
+            row for row in JsonlStore(self.log_path).read_all()
+            if isinstance(row, dict) and all(isinstance(row.get(key), str) for key in ("sender", "channel", "content"))
+        ]
+        runtimes = getattr(self.workforce, "artifact_workers", {})
+        self.pending_task = state.get("pending_task")
+        self._last_deliveries = restore_deliveries(state.get("last_deliveries", {}), runtimes)
+        self._pending_deliveries = restore_deliveries(state.get("pending_deliveries", {}), runtimes)
+        imported = state.get("imported", {})
+        for runtime in runtimes.values():
+            runtime.imported_artifacts.update(imported.get(runtime.agent_id, {}))
 
     def _log(self, sender: str, channel: str, content: str, **extra) -> dict:
         entry = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "run_id": self.run_id,

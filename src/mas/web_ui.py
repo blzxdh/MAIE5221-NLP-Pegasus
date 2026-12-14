@@ -7,19 +7,22 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from markdown_it import MarkdownIt
 
+from .memory.store import JsonDocStore
 from .results import redact
 
 _STATIC = Path(__file__).with_name("ui")
@@ -30,6 +33,16 @@ _ROLE_NAMES = {"planner": "Planner", "coder": "Coder", "filer": "Filer", "search
 _MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True}).enable("table").disable("image")
 _TASK_STATES = {"assigned": "ASSIGNED", "started": "RUNNING", "updated": "OPEN",
                 "completed": "DONE", "failed": "FAILED"}
+
+
+@dataclass
+class SessionFile:
+    agent: str
+    path: Path
+    task_id: str | None
+    round: int | None
+    saved_path: str | None = None
+    save_failed: bool = False
 
 
 def _worker_receipt(raw):
@@ -58,10 +71,11 @@ def _worker_receipt(raw):
 
 class TaskSession:
     def __init__(self, router_context, roles, root: Path, *, demo=False, provider=None, planner="Planner",
-                 search_provider=None):
+                 search_provider=None, export_dir: Path | None = None, persistent=False, read_only=False):
         self.roles = roles
         self.planner = planner
         self.root = root
+        self.export_dir = (export_dir if export_dir is not None else root / "exports").absolute()
         self.demo = demo
         self.provider = provider
         self.search_provider = search_provider
@@ -81,6 +95,57 @@ class TaskSession:
         self._started = None
         self._duration = 0
         self._closing = False
+        self.read_only = read_only
+        self._store = JsonDocStore(root / "state.json", {}) if persistent else None
+        self._lease = None
+        self._router_state = {}
+        if self._store is not None:
+            self._restore(self._store.load())
+
+    def _snapshot(self):
+        return {
+            "messages": [{key: value for key, value in row.items() if key != "html"} for row in self._messages],
+            "tasks": list(self._tasks.values()),
+            "files": {key: dict(asdict(file), path=file.path.as_posix()) for key, file in self._files.items()},
+            "round": self._round, "phase": self._phase, "target": self._target, "elapsed": self._duration,
+            "router": self._router_state,
+        }
+
+    def _restore(self, snapshot):
+        if not snapshot:
+            return
+        self._messages.clear()
+        for row in snapshot["messages"]:
+            self._append_message(**row)
+        self._tasks = {row["id"]: row for row in snapshot["tasks"]}
+        self._files = {key: SessionFile(**dict(row, path=Path(row["path"]))) for key, row in snapshot["files"].items()}
+        self._round = snapshot["round"]
+        self._phase = snapshot["phase"]
+        self._target = snapshot["target"]
+        self._duration = snapshot["elapsed"]
+        self._router_state = snapshot.get("router", {})
+        if self._phase == "running":
+            self._phase = "interrupted"
+            self._router_state = dict(self._router_state, pending_task=None, pending_deliveries={})
+
+    def _claim(self):
+        if self._store is None or self._lease is not None:
+            return
+        # A second local task console may read this conversation, but must not
+        # run agents against a workspace already owned by another process.
+        from fcntl import LOCK_EX, LOCK_NB, flock
+
+        lease = (self.root / ".conversation.lock").open("a+b")
+        try:
+            flock(lease, LOCK_EX | LOCK_NB)
+            self._restore(self._store.load())
+        except BlockingIOError:
+            lease.close()
+            raise RuntimeError("此会话由另一个任务台使用。请到原窗口继续。") from None
+        except BaseException:
+            lease.close()
+            raise
+        self._lease = lease
 
     def submit(self, message, target):
         if not isinstance(message, str) or not 0 < len(message.strip()) <= _MAX_MESSAGE:
@@ -90,17 +155,28 @@ class TaskSession:
         with self._lock:
             if self._closing or self._phase == "running":
                 raise RuntimeError("当前任务仍在执行。")
+            if self.read_only:
+                raise RuntimeError("旧版会话仅供查看，请新建会话继续。")
+            self._claim()
             if self._phase == "needs_input" and target is not None:
                 raise ValueError("请在群聊中回答当前任务的问题。")
+            previous = self._snapshot() if self._store is not None else None
             if self._round == 0 or self._phase != "needs_input":
                 self._round += 1
             self._phase = "running"
             self._target = target
             self._started = time.monotonic()
+            self._duration = 0
             self._tasks.clear()
             self._worker_results.clear()
             self._append_message(sender="human", content=message.strip(),
                                  channel=f"private:{target}" if target else "group")
+            if self._store is not None:
+                try:
+                    self._store.save(self._snapshot())
+                except OSError:
+                    self._restore(previous)
+                    raise RuntimeError("保存会话失败，请检查数据目录。") from None
             self._executor.submit(self._run, message.strip(), target)
 
     def _append_message(self, *, sender, content, channel="group", **details):
@@ -121,19 +197,7 @@ class TaskSession:
             reply = {"sender": "system", "channel": "system", "content": f"{type(error).__name__}: {error}"}
             phase = "failed"
         receipts = reply.pop("artifacts", None)
-        current_round = self._round
-        if receipts is None:
-            new_files = {
-                key: (entry[0], entry[1], reply.get("task_id"), current_round)
-                for key, entry in self._find_files().items() if before.get(key) != entry
-            }
-        else:
-            new_files = {}
-            for receipt in receipts:
-                agent, path = receipt['agent'], Path(receipt['path'])
-                if agent in self.roles and path.suffix.lower() in _ARTIFACT_SUFFIXES:
-                    key = uuid.uuid5(uuid.NAMESPACE_URL, f"{agent}/{path}").hex
-                    new_files[key] = (agent, path, receipt['task_id'], current_round)
+        new_files = self._collect_files(before, receipts, reply.get("task_id"), phase)
         with self._lock:
             subtasks = reply.get("subtasks") or []
             for sub in subtasks:
@@ -148,12 +212,20 @@ class TaskSession:
                 if re.sub(r"\n{2,}(?=【)", "\n\n", reply["content"].strip()) == forwarded:
                     reply["content"] = f"本轮完成，共 {len(subtasks)} 项子任务。各角色的结果已发到群聊。"
             self._append_message(**reply)
-            # Preserve files from earlier turns in the same session; update in place when overwritten.
+            # Show the latest workspace version while keeping earlier copies on disk.
             for key, entry in new_files.items():
                 self._files.pop(key, None)
                 self._files[key] = entry
             self._duration = time.monotonic() - self._started
             self._phase = phase
+            if self._store is not None:
+                if hasattr(self._router, "remember_state"):
+                    self._router_state = redact(self._router.remember_state())
+                try:
+                    self._store.save(self._snapshot())
+                except OSError:
+                    self._append_message(sender="system", content="当前对话保存失败，请检查数据目录。",
+                                         channel="system")
 
     def progress(self, event, names):
         kind = event.event_type.removeprefix("task_")
@@ -235,21 +307,45 @@ class TaskSession:
             request["allow"] = allow
             answer.set()
 
-    def status(self):
+    def status(self, since=0):
         with self._lock:
             duration = time.monotonic() - self._started if self._phase == "running" else self._duration
             return {
                 "demo": self.demo, "provider": self.provider, "roles": self.roles, "planner": self.planner,
                 "search_provider": self.search_provider,
                 "phase": self._phase, "target": self._target,
-                "elapsed": round(duration, 1), "messages": self._messages[-50:],
+                "elapsed": round(duration, 1), "messages": self._messages[since if since <= len(self._messages) else 0:],
+                "message_count": len(self._messages), "read_only": self.read_only,
                 "tasks": [dict(row) for row in self._tasks.values()],
                 "approvals": [dict(request) for request, event in self._approvals.values() if not event.is_set()],
-                "files": [{"id": key, "agent": entry[0], "name": str(entry[1]),
-                           "task_id": entry[2] if isinstance(entry[2], str) else None,
-                           "round": entry[3] if len(entry) > 3 else 1}
-                          for key, entry in reversed(list(self._files.items()))],
+                "files": [{"id": key, "agent": file.agent, "name": file.path.as_posix(),
+                           "task_id": file.task_id, "round": file.round,
+                           "saved_path": file.saved_path, "save_failed": file.save_failed}
+                          for key, file in reversed(list(self._files.items()))],
             }
+
+    def _collect_files(self, before, receipts, task_id, phase):
+        records = receipts
+        if records is None:
+            records = [
+                {"agent": agent, "path": path, "task_id": task_id}
+                for key, (agent, path, stamp) in self._find_files().items()
+                if before.get(key) != (agent, path, stamp)
+            ]
+        files = {}
+        for record in records:
+            agent, path = record["agent"], Path(record["path"])
+            if agent not in self.roles or path.suffix.lower() not in _ARTIFACT_SUFFIXES:
+                continue
+            file = SessionFile(agent, path, record["task_id"], self._round)
+            if receipts is not None or phase == "done":
+                try:
+                    file.saved_path = str(self._save_file(file, record if receipts is not None else None))
+                except OSError:
+                    file.save_failed = True
+            key = uuid.uuid5(uuid.NAMESPACE_URL, f"{agent}/{path}").hex
+            files[key] = file
+        return files
 
     def _find_files(self):
         files = {}
@@ -275,14 +371,19 @@ class TaskSession:
                         return files
         return files
 
-    def preview(self, key):
+    def _get_file(self, key):
         with self._lock:
-            entry = self._files.get(key)
-        if entry is None:
+            file = self._files.get(key)
+        if file is None:
             raise FileNotFoundError
-        agent, relative = entry[:2]
-        # Open all path components without following symlinks, even if a runner
-        # replaces a previously listed file while the browser is showing it.
+        return file
+
+    @contextmanager
+    def _open_workspace_file(self, file):
+        # Refuse links even when a runner changes a file after it is listed or verified.
+        agent, relative = file.agent, file.path
+        if agent in {"", ".", ".."} or Path(agent).name != agent or relative.is_absolute() or ".." in relative.parts:
+            raise FileNotFoundError
         with ExitStack() as files:
             directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
             files.callback(os.close, directory)
@@ -294,30 +395,43 @@ class TaskSession:
                 info = os.fstat(handle.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise FileNotFoundError
-                data = handle.read(_MAX_PREVIEW + 1)
+                yield handle
+
+    def _save_file(self, file, receipt):
+        target = self.export_dir / f"round-{file.round:02}" / file.agent / file.path
+        digest = sha256() if receipt is not None else None
+        with self._open_workspace_file(file) as source:
+            if not target.parent.resolve().is_relative_to(self.export_dir):
+                raise PermissionError("Export path leaves the session directory")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = tempfile.NamedTemporaryFile(dir=target.parent, prefix=".pegasus-", delete=False)
+            try:
+                with temporary:
+                    while chunk := source.read(1024 * 1024):
+                        temporary.write(chunk)
+                        if digest is not None:
+                            digest.update(chunk)
+                    if digest is not None and (digest.hexdigest() != receipt["sha256"]
+                                               or temporary.tell() != receipt["size"]):
+                        raise OSError("File changed after verification")
+                os.replace(temporary.name, target)
+            finally:
+                Path(temporary.name).unlink(missing_ok=True)
+        return target
+
+    def preview(self, key):
+        file = self._get_file(key)
+        with self._open_workspace_file(file) as handle:
+            data = handle.read(_MAX_PREVIEW + 1)
         content = redact(data[:_MAX_PREVIEW].decode("utf-8", errors="replace"))
-        return {"name": str(relative), "agent": agent, "truncated": len(data) > _MAX_PREVIEW,
-                "content": content, "html": _MARKDOWN.render(content) if relative.suffix.lower() == ".md" else None}
+        return {"name": file.path.as_posix(), "agent": file.agent, "truncated": len(data) > _MAX_PREVIEW,
+                "saved_path": file.saved_path, "save_failed": file.save_failed,
+                "content": content, "html": _MARKDOWN.render(content) if file.path.suffix.lower() == ".md" else None}
 
     def raw_file(self, key):
-        with self._lock:
-            entry = self._files.get(key)
-        if entry is None:
-            raise FileNotFoundError
-        agent, relative = entry[:2]
-        with ExitStack() as files:
-            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
-            files.callback(os.close, directory)
-            for name in ("workspaces", agent, *relative.parts[:-1]):
-                directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-                files.callback(os.close, directory)
-            fd = os.open(relative.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(fd, "rb") as handle:
-                info = os.fstat(handle.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    raise FileNotFoundError
-                data = handle.read(5_000_000)
-        return relative.name, data
+        file = self._get_file(key)
+        with self._open_workspace_file(file) as handle:
+            return file.path.name, handle.read(5_000_000)
 
     def close(self):
         with self._lock:
@@ -328,6 +442,8 @@ class TaskSession:
             self._executor.submit(self._resources.close).result()
         finally:
             self._executor.shutdown()
+            if self._lease is not None:
+                self._lease.close()
 
 
 @contextmanager
@@ -351,12 +467,16 @@ def live_router(session, settings):
 
         log_message = log_worker_created = log_worker_deleted = log_all_tasks_completed = ignore
 
+    if session.search_provider == "deepseek" and not os.getenv("DEEPSEEK_API_KEY", "").strip():
+        raise ValueError("DeepSeek 检索需要配置 DEEPSEEK_API_KEY。")
     callback = ProgressCallback()
     with _managed_system(session.approve, settings=settings, data_root=session.root,
-                         callbacks=[callback]) as (workers, workforce):
+                         callbacks=[callback], provider=session.provider) as (workers, workforce):
         callback.names = {child.node_id: child.description.split(":", 1)[0]
                           for child in workforce._children}
-        yield ChatRouter(workers, workforce, log_dir=session.root / "chat")
+        router = ChatRouter(workers, workforce, log_dir=session.root / "chat", run_id=session.root.name)
+        router.restore_state(session._router_state)
+        yield router
 
 
 @contextmanager
@@ -398,7 +518,7 @@ def demo_router(session):
     yield DemoRouter()
 
 
-def make_server(session, port):
+def make_server(conversations, port):
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
 
@@ -423,10 +543,23 @@ def make_server(session, port):
         def do_GET(self):
             if not self._local():
                 return self._respond(403, {"error": "请使用启动时显示的本地地址。"})
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
+            params = parse_qs(url.query)
+            conversation = params.get("conversation", [None])[0]
             if path == "/api/state":
-                return self._respond(200, session.status())
+                try:
+                    since = max(0, int(params.get("since", ["0"])[0]))
+                    return self._respond(200, conversations.status(conversation, since))
+                except ValueError as error:
+                    return self._respond(400, {"error": str(error)})
+                except OSError:
+                    return self._respond(500, {"error": "读取会话失败，请检查数据目录。"})
             if path.startswith("/api/files/"):
+                try:
+                    _, session = conversations.session(conversation)
+                except ValueError as error:
+                    return self._respond(404, {"error": str(error)})
                 key = path.removeprefix("/api/files/")
                 if key.endswith("/download"):
                     try:
@@ -470,16 +603,27 @@ def make_server(session, port):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError("请求格式错误。")
-                if self.path == "/api/messages":
-                    session.submit(body.get("message"), body.get("target"))
-                elif self.path == "/api/approval":
-                    session.decide(body.get("id"), body.get("allow"))
+                if self.path == "/api/conversations":
+                    return self._respond(201, {"id": conversations.create()})
+                if self.path == "/api/conversations/select":
+                    conversations.select(body.get("id"))
+                elif self.path == "/api/conversations/rename":
+                    conversations.rename(body.get("id"), body.get("title"))
+                elif self.path in {"/api/messages", "/api/approval"}:
+                    key, session = conversations.session(body.get("conversation_id"))
+                    if self.path == "/api/messages":
+                        session.submit(body.get("message"), body.get("target"))
+                        conversations.note_message(key, body["message"])
+                    else:
+                        session.decide(body.get("id"), body.get("allow"))
                 else:
                     return self._respond(404, {"error": "页面不存在。"})
             except (ValueError, UnicodeError) as error:
                 return self._respond(400, {"error": str(error)})
             except RuntimeError as error:
                 return self._respond(409, {"error": str(error)})
+            except OSError:
+                return self._respond(500, {"error": "读取或保存会话失败，请检查数据目录。"})
             return self._respond(202, {"ok": True})
 
     return ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -489,14 +633,13 @@ def cmd_ui(args):
     from dotenv import load_dotenv
 
     from .config import data_dir, load_settings
+    from .ui_history import ConversationManager
 
     if args.env_file:
         load_dotenv(args.env_file, override=True)
-    if args.provider:
-        os.environ["MAS_LLM_PROVIDER"] = args.provider
-    root = data_dir() / "ui" / f"{'demo' if args.demo else 'session'}-{uuid.uuid4().hex[:10]}"
+    profile = {"demo": args.demo, "provider": None, "planner": "Planner", "search_provider": None}
     if args.demo:
-        session = TaskSession(demo_router, {role: _ROLE_NAMES[role] for role in ("coder", "filer")}, root, demo=True)
+        profile["roles"] = {role: _ROLE_NAMES[role] for role in ("coder", "filer")}
     else:
         if args.scenario:
             from .scenarios import load_scenario
@@ -523,20 +666,16 @@ def cmd_ui(args):
         planner = next((cfg.role for cfg in settings.agents.values() if cfg.kind == "planner"), "Planner")
         has_search = any(cfg.kind == "searcher" and cfg.network for cfg in settings.agents.values())
         search_provider = settings.sandbox.get("retrieval_provider", "ddgs") if has_search else None
-        if search_provider == "deepseek" and not os.getenv("DEEPSEEK_API_KEY", "").strip():
-            raise SystemExit("DeepSeek 检索需要在本地环境文件里配置 DEEPSEEK_API_KEY。")
         if settings.sandbox.get("research_uses_supplied_materials"):
             print("网页检索已关闭。研究角色只处理给定资料。复测明确要求联网的旧题时，加 --allow-search 后重启。",
                   file=sys.stderr, flush=True)
 
-        def router_context(current_session):
-            return live_router(current_session, settings)
-
-        session = TaskSession(router_context, roles, root, planner=planner,
-                              provider=os.getenv("MAS_LLM_PROVIDER", "deepseek").lower(),
-                              search_provider=search_provider)
+        profile.update(roles=roles, planner=planner, settings=redact(asdict(settings)),
+                       provider=(args.provider or os.getenv("MAS_LLM_PROVIDER", "deepseek")).lower(),
+                       search_provider=search_provider)
+    conversations = ConversationManager(data_dir(), profile)
     try:
-        with make_server(session, args.port) as server:
+        with make_server(conversations, args.port) as server:
             url = f"http://127.0.0.1:{server.server_port}"
             print(f"Pegasus 任务台 {url}", flush=True)
             if not args.no_browser:
@@ -551,4 +690,4 @@ def cmd_ui(args):
     except KeyboardInterrupt:
         pass
     finally:
-        session.close()
+        conversations.close()
