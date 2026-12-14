@@ -6,10 +6,14 @@ const providerNames = { hkgai: "HKGAI", deepseek: "DeepSeek" };
 const states = { OPEN: "待分配", ASSIGNED: "已分配", RUNNING: "执行中", DONE: "已完成", FAILED: "失败" };
 const example = "请只用以下材料写一份中文展示简报，保存为 brief.md，无需搜索。系统设计：协调员拆解任务，文件员整理材料。期中测试：本例无成绩数据，在这一节写「待补充」。小组反思：应核对生成的文件是否实际存在。这些是本例的全部材料。";
 let state;
+let conversationId = null;
+let choosing = false;
 let submitting = false;
 let connected = false;
 let currentPreviewText = "";
 const previous = new Map();
+const drafts = new Map();
+const dateFormat = new Intl.DateTimeFormat("zh-HK", { year: "numeric", month: "short", day: "numeric" });
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -44,20 +48,37 @@ function showError(text) {
 
 function composer() {
   const needsInput = state?.phase === "needs_input";
-  const locked = submitting || state?.phase === "running";
+  const readOnly = Boolean(state?.read_only);
+  const navigating = !connected || choosing || submitting || state?.conversation_id !== conversationId;
+  const locked = navigating || readOnly || state?.phase === "running";
+  for (const id of ["conversation-select", "conversation-new", "conversation-rename"]) {
+    get(id).disabled = navigating;
+  }
   if (needsInput) get("target").value = "";
   get("target").disabled = locked || needsInput;
+  get("history-note").hidden = !readOnly;
+  get("message").disabled = readOnly;
+  get("composer").querySelector(".composer-box").hidden = readOnly;
+  get("example").hidden = readOnly;
   get("prompt-tip").hidden = !needsInput;
-  get("send").disabled = !connected || locked || !get("message").value.trim();
+  get("send").disabled = locked || !get("message").value.trim();
   get("send").firstChild.textContent = needsInput ? "回复 " : "发送 ";
 }
 
 function render(next) {
   state = next;
+  if (changed("conversations", next.conversations)) {
+    get("conversation-select").replaceChildren(...next.conversations.map((entry) => {
+      const mode = entry.legacy ? " · 旧版" : entry.demo ? " · 离线" : "";
+      const date = dateFormat.format(entry.updated_at * 1000);
+      return new Option(`${entry.title} · ${date}${mode}`, entry.id);
+    }));
+  }
+  get("conversation-select").value = next.conversation_id;
   const mode = get("mode");
   mode.dataset.demo = String(next.demo);
   const search = { ddgs: "网页检索 · DDGS", deepseek: "网页检索 · DeepSeek" }[next.search_provider];
-  mode.lastChild.textContent = next.demo ? "离线示例" :
+  mode.lastChild.textContent = next.read_only ? "历史记录" : next.demo ? "离线示例" :
     [providerNames[next.provider] || "真实运行", search || "网页检索关闭"].join(" · ");
 
   if (changed("roles", [next.planner, next.roles])) {
@@ -87,6 +108,7 @@ function render(next) {
     ready: "等待任务", running: next.tasks.length || next.target ? "正在执行" : `${label("planner")} 正在规划`,
     approval: "等待操作审批", needs_input: "等待你补充信息", done: "任务完成",
     failed: "任务未通过", unverified: "已回复，结果未验证", partial: "部分交付，仍有证据缺口",
+    interrupted: "上次任务中断",
   };
   const status = get("run-status");
   status.dataset.phase = phase;
@@ -112,7 +134,7 @@ function render(next) {
       for (const allow of [false, true]) {
         const button = element("button", allow ? "允许本次" : "拒绝", allow ? "primary" : "quiet");
         actions.append(button);
-        button.addEventListener("click", () => decide(request.id, allow, actions));
+        button.addEventListener("click", () => decide(request.id, allow, actions, next.conversation_id));
       }
       const actionNames = { file_delete: "删除文件", git_push: "推送代码", shell: "运行命令" };
       card.append(element("h3", `${label(request.agent)}请求${actionNames[request.kind] || request.kind}`),
@@ -150,12 +172,16 @@ function renderFileItem(file) {
     meta.append(element("span", `第 ${file.round} 轮`, "round-tag"));
   }
   meta.append(element("span", label(file.agent)));
+  if (file.saved_path || file.save_failed) {
+    meta.append(element("span", file.saved_path ? "已保存到本机" : "自动保存失败",
+      file.saved_path ? "file-saved" : "file-save-failed"));
+  }
   info.append(meta);
   openBtn.append(extBadge, info);
   openBtn.addEventListener("click", () => preview(file.id, file));
 
   const download = element("a", "↓", "file-download");
-  download.href = `/api/files/${encodeURIComponent(file.id)}/download`;
+  download.href = fileUrl(file.id, "/download");
   download.title = `下载 ${file.name}`;
   download.setAttribute("aria-label", `下载 ${file.name}`);
   download.setAttribute("download", file.name.split("/").pop() || file.name);
@@ -402,32 +428,111 @@ function renderMessage(message) {
 
 let stateVersion = 0;
 
-async function refresh() {
+const sessionQuery = (id) => `conversation=${encodeURIComponent(id)}`;
+const fileUrl = (id, suffix = "", session = conversationId) =>
+  `/api/files/${encodeURIComponent(id)}${suffix}?${sessionQuery(session)}`;
+
+async function refresh({ full = false } = {}) {
   const version = ++stateVersion;
+  const session = conversationId;
+  const since = !full && session === state?.conversation_id ? state.message_count : 0;
   try {
-    const next = await api("/api/state");
+    const next = await api(session ? `/api/state?${sessionQuery(session)}&since=${since}` : "/api/state");
     if (version !== stateVersion) return;
+    if (since && next.message_count >= since) next.messages = [...state.messages, ...next.messages];
     if (!connected) showError("");
     connected = true;
+    conversationId = next.conversation_id;
     render(next);
   } catch {
     if (version !== stateVersion) return;
     connected = false;
     get("mode").lastChild.textContent = "连接中断";
-    showError("本地任务台暂时不可用。请检查启动窗口。");
+    showError("暂时无法读取会话。请检查任务台是否仍在运行。");
     composer();
   }
 }
 
-async function preview(id, meta) {
+async function switchConversation(id) {
+  if (choosing || submitting) return;
+  choosing = true;
+  const oldId = conversationId;
+  const input = get("message");
+  const oldTarget = get("target").value;
+  stateVersion += 1;
+  showError("");
+  composer();
   try {
-    const file = await api(`/api/files/${encodeURIComponent(id)}`);
+    if (id) {
+      await api("/api/conversations/select", { id });
+    } else {
+      id = (await api("/api/conversations", {})).id;
+    }
+    drafts.set(oldId, { text: input.value, target: oldTarget });
+    conversationId = id;
+    previous.clear();
+    get("preview").close();
+    const draft = drafts.get(id);
+    input.value = draft?.text || "";
+    await refresh({ full: true });
+    const target = get("target");
+    if (state?.phase !== "needs_input" && state?.roles[draft?.target]) target.value = draft.target;
+    get("chat").scrollTop = get("chat").scrollHeight;
+    get("execution-scroll").scrollTop = 0;
+  } catch (error) {
+    get("conversation-select").value = oldId;
+    showError(error.message);
+  } finally {
+    choosing = false;
+    composer();
+  }
+}
+
+get("conversation-select").addEventListener("change", (event) => switchConversation(event.target.value));
+get("conversation-new").addEventListener("click", () => switchConversation(null));
+get("conversation-rename").addEventListener("click", () => {
+  const active = state.conversations.find((entry) => entry.id === conversationId);
+  const input = get("rename-input");
+  input.value = active.title;
+  get("rename-dialog").showModal();
+  input.select();
+});
+get("rename-cancel").addEventListener("click", () => get("rename-dialog").close());
+get("rename-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const title = get("rename-input").value.trim();
+  if (!title || choosing) return;
+  choosing = true;
+  get("rename-dialog").close();
+  showError("");
+  composer();
+  try {
+    await api("/api/conversations/rename", { id: conversationId, title });
+    await refresh();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    choosing = false;
+    composer();
+  }
+});
+
+async function preview(id, meta) {
+  const session = conversationId;
+  try {
+    const file = await api(fileUrl(id, "", session));
+    if (session !== conversationId) return;
     currentPreviewText = file.content || "";
     get("preview-title").textContent = file.name;
     const roundText = Number.isInteger(meta?.round) ? `第 ${meta.round} 轮 · ` : "";
     get("preview-meta").textContent = `${roundText}${label(file.agent)}`;
+    const saved = get("preview-saved");
+    saved.textContent = file.saved_path ? `本地副本：${file.saved_path}` :
+      file.save_failed ? "自动保存失败，可手动下载此文件。" : "";
+    saved.hidden = !saved.textContent;
+    saved.classList.toggle("file-save-failed", Boolean(file.save_failed));
     const dl = get("preview-download");
-    dl.href = `/api/files/${encodeURIComponent(id)}/download`;
+    dl.href = fileUrl(id, "/download", session);
     dl.setAttribute("download", file.name.split("/").pop() || file.name);
     dl.hidden = false;
     get("preview-copy").textContent = "复制";
@@ -440,18 +545,18 @@ async function preview(id, meta) {
     get("preview-limit").hidden = !file.truncated;
     get("preview").showModal();
   } catch (error) {
-    showError(error.message);
+    if (session === conversationId) showError(error.message);
   }
 }
 
-async function decide(id, allow, actions) {
+async function decide(id, allow, actions, session) {
   const buttons = [...actions.children];
   buttons.forEach((button) => { button.disabled = true; });
   try {
-    await api("/api/approval", { id, allow });
-    await refresh();
+    await api("/api/approval", { id, allow, conversation_id: session });
+    if (session === conversationId && !choosing) await refresh();
   } catch (error) {
-    showError(error.message);
+    if (session === conversationId) showError(error.message);
     buttons.forEach((button) => { button.disabled = false; });
   }
 }
@@ -480,9 +585,11 @@ get("example").addEventListener("click", () => {
 get("import").addEventListener("change", async (event) => {
   const [file] = event.target.files;
   if (!file) return;
+  const session = conversationId;
   try {
     if (file.size > 80_000) throw new Error("文本文件过长。");
     const content = await file.text();
+    if (session !== conversationId) return;
     const message = get("message");
     const appended = [message.value.trim(), content].filter(Boolean).join("\n\n");
     if (appended.length > message.maxLength) throw new Error("文本超出任务输入字数限制。");
@@ -505,7 +612,9 @@ get("composer").addEventListener("submit", async (event) => {
   showError("");
   composer();
   try {
-    await api("/api/messages", { message: submittedText, target: get("target").value || null });
+    await api("/api/messages", {
+      message: submittedText, target: get("target").value || null, conversation_id: conversationId,
+    });
     if (input.value === submittedText) input.value = "";
     await refresh();
   } catch (error) {
@@ -517,7 +626,7 @@ get("composer").addEventListener("submit", async (event) => {
 });
 
 async function poll() {
-  await refresh();
+  if (!choosing && !submitting) await refresh();
   setTimeout(poll, 500);
 }
 poll();

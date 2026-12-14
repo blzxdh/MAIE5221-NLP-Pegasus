@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 
 
 def _build_system(approval_fn=None, *, backend: str = "docker", settings=None, data_root=None,
-                  model=None, callbacks=None):
+                  model=None, callbacks=None, provider=None):
     from .agents import BUILDERS
     from .config import load_settings
     from .core import AgentRuntime
@@ -49,7 +49,7 @@ def _build_system(approval_fn=None, *, backend: str = "docker", settings=None, d
             runtimes[aid] = runtime
             if runtime.config.needs_sandbox:
                 _ = runtime.executor
-        model = model or create_model()
+        model = model or (create_model(provider=provider) if provider else create_model())
         workers = {aid: BUILDERS[kind or aid](runtimes[aid], model=model) for aid, kind in worker_kinds.items()}
         wf_options = {"planner_runtime": runtimes[planners[0]]} if planners else {}
         if callbacks is not None:

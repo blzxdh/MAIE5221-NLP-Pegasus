@@ -18,6 +18,12 @@
 
   <main class="layout">
     <section class="panel conversation" aria-labelledby="conversation-title">
+      <nav class="conversation-nav" aria-label="会话管理">
+        <label for="conversation-select">会话</label>
+        <select id="conversation-select" disabled><option>载入中…</option></select>
+        <button id="conversation-new" class="btn-secondary" type="button" disabled>新建</button>
+        <button id="conversation-rename" class="btn-secondary" type="button" disabled>重命名</button>
+      </nav>
       <div class="panel-heading">
         <div class="heading-main">
           <h1 id="conversation-title">协作会话</h1>
@@ -39,6 +45,7 @@
       </div>
 
       <form id="composer" class="composer">
+        <p id="history-note" class="muted" hidden>旧版会话可查看聊天记录和文件。</p>
         <p id="prompt-tip" class="form-tip" hidden>请回复补充信息</p>
         <div class="composer-box">
           <label class="sr-only" for="message">任务或补充信息</label>
@@ -89,6 +96,18 @@
     </aside>
   </main>
 
+  <dialog id="rename-dialog" class="rename-dialog" aria-labelledby="rename-title">
+    <form id="rename-form">
+      <h2 id="rename-title">重命名会话</h2>
+      <label class="sr-only" for="rename-input">会话名称</label>
+      <input id="rename-input" type="text" maxlength="80" required autofocus>
+      <div class="dialog-actions">
+        <button id="rename-cancel" class="btn-secondary" type="button">取消</button>
+        <button class="btn-primary" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="preview" class="preview-dialog">
     <div class="dialog-head">
       <div class="dialog-title-wrap">
@@ -101,6 +120,7 @@
         <form method="dialog"><button class="btn-secondary" type="submit">关闭</button></form>
       </div>
     </div>
+    <p id="preview-saved" class="preview-saved" hidden></p>
     <div id="preview-text" class="preview-body markdown"></div>
     <p id="preview-limit" class="preview-limit muted" hidden>仅预览开头部分，可点击右上角下载完整文件。</p>
   </dialog>
